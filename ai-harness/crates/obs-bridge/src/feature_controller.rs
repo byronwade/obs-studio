@@ -200,7 +200,7 @@ impl<B: StudioBackend> ObsController<B> {
                 });
             mixers.insert(source.id.clone(),json!({"mono":mono,"monitoring":monitoring,"monitoring_device":patch.and_then(|p|p.monitoring_device.clone()),"gain_db":source.audio.volume_db,"muted":source.audio.muted,"sync_offset_ms":source.audio.sync_offset_ms,"tracks":source.audio.tracks}));
         }
-        json!({"stream":{"active":self.features.streaming,"config":self.features.stream},"virtual_cam":{"active":self.features.virtual_cam},"replay_buffer":{"active":self.features.replay_active,"config":self.features.replay.map(|(seconds,mb)|json!({"max_seconds":seconds,"max_mb":mb}))},"video":self.features.video,"encoder":self.features.encoder,"profile":self.features.profile,"hotkeys":self.features.hotkeys,"mixers":mixers,"simulated":self.backend.name()=="mock"})
+        json!({"stream":{"active":self.features.streaming,"config":self.features.stream},"virtual_cam":{"active":self.features.virtual_cam},"replay_buffer":{"active":self.features.replay_active,"config":self.features.replay.map(|(seconds,mb)|json!({"max_seconds":seconds,"max_mb":mb}))},"video":self.features.video,"encoder":self.features.encoder,"profile":self.features.profile,"hotkeys":self.features.hotkeys,"mixers":mixers,"scene_items":self.features.item_state,"simulated":self.backend.name()=="mock"})
     }
     pub fn list_plugins(&self) -> Vec<libobs_sys::ObsPluginDescriptor> {
         libobs_sys::ObsRuntimePaths::discover()
@@ -940,6 +940,7 @@ impl<B: StudioBackend> ObsController<B> {
             || !["CQP", "CBR", "VBR"].contains(&config.rate_control.as_str())
             || !(50..=1_000_000).contains(&config.bitrate_kbps)
             || config.cqp > 51
+            || !(1..=20).contains(&config.keyframe_seconds)
             || !["mkv", "mp4", "hybrid_mp4", "mov"].contains(&config.container.as_str())
         {
             return Err(Error::Invalid("Invalid encoder configuration".into()));
@@ -1451,6 +1452,7 @@ impl<B: StudioBackend> ObsController<B> {
             skipped_frames: 0,
             cpu_percent: 0.0,
             memory_mb: 0.0,
+            outputs: json!({}),
             active_outputs: [
                 ("stream", self.features.streaming),
                 ("virtual_cam", self.features.virtual_cam),

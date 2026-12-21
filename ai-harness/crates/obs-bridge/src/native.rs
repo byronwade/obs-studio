@@ -92,6 +92,7 @@ struct Output {
     lib: Arc<ffi::ObsLibrary>,
     raw: *mut ffi::obs_output_t,
     encoders: Vec<*mut ffi::obs_encoder_t>,
+    service: *mut ffi::obs_service_t,
 }
 impl Drop for Output {
     fn drop(&mut self) {
@@ -104,6 +105,11 @@ impl Drop for Output {
             }
             for encoder in self.encoders.drain(..) {
                 (self.lib.obs_encoder_release)(encoder);
+            }
+            if !self.service.is_null() {
+                if let Some(release) = self.lib.optional.obs_service_release {
+                    release(self.service);
+                }
             }
             (self.lib.obs_wait_for_destroy_queue)();
         }
@@ -200,6 +206,35 @@ pub struct LibObsBackend {
     _session: ffi::ObsSession,
 }
 impl LibObsBackend {
+    pub(super) fn prepare_mux_helper(&self) -> Result<()> {
+        // OBS resolves this helper beside the host executable. Reuse the
+        // installed runtime's exact helper, and give its child DLL loader the
+        // same runtime directory; no OBS installation files are changed.
+        let directory = self
+            .paths
+            .dll
+            .parent()
+            .ok_or_else(|| Error::Native("OBS binary directory unavailable".into()))?;
+        let source = directory.join("obs-ffmpeg-mux.exe");
+        let executable = std::env::current_exe()?;
+        let destination = executable
+            .parent()
+            .ok_or_else(|| Error::Native("Studio binary directory unavailable".into()))?
+            .join("obs-ffmpeg-mux.exe");
+        if source != destination {
+            let bytes = std::fs::read(&source)?;
+            if std::fs::read(&destination).ok().as_deref() != Some(bytes.as_slice()) {
+                std::fs::write(&destination, bytes)?;
+            }
+        }
+        let mut paths = vec![directory.to_path_buf()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            paths.extend(std::env::split_paths(&existing).filter(|p| p != directory));
+        }
+        let path = std::env::join_paths(paths).map_err(|e| Error::Native(e.to_string()))?;
+        std::env::set_var("PATH", path);
+        Ok(())
+    }
     pub fn new(paths: ffi::ObsRuntimePaths) -> Result<Self> {
         let lib = Arc::new(ffi::ObsLibrary::load(&paths.dll)?);
         let session = ffi::ObsSession::start(lib.clone())?;
@@ -616,6 +651,7 @@ impl StudioBackend for LibObsBackend {
     }
     fn start_recording(&mut self, config: &RecordingConfig) -> Result<()> {
         config.validate()?;
+        self.prepare_mux_helper()?;
         self.ensure_module("obs-ffmpeg")?;
         if self.output.is_some() {
             return Err(Error::State("recording already active".into()));
@@ -650,6 +686,7 @@ impl StudioBackend for LibObsBackend {
             lib: self.lib.clone(),
             raw,
             encoders: vec![],
+            service: ptr::null_mut(),
         };
         let encoder_id = c(&if self.features.encoder_configured {
             self.resolve_encoder(&self.features.encoder.encoder_id)?
@@ -658,7 +695,7 @@ impl StudioBackend for LibObsBackend {
         })?;
         let encoder_settings = Data::new(
             &self.lib,
-            &serde_json::json!({"rate_control":if self.features.encoder.encoder_id=="obs_x264"&&self.features.encoder.rate_control=="CQP"{"CRF"}else{&self.features.encoder.rate_control},"bitrate":self.features.encoder.bitrate_kbps,"cqp":self.features.encoder.cqp,"cq":self.features.encoder.cqp,"crf":self.features.encoder.cqp,"keyint_sec":2,"preset":self.features.encoder.preset}),
+            &serde_json::json!({"rate_control":if self.features.encoder.encoder_id=="obs_x264"&&self.features.encoder.rate_control=="CQP"{"CRF"}else{&self.features.encoder.rate_control},"bitrate":self.features.encoder.bitrate_kbps,"cqp":self.features.encoder.cqp,"cq":self.features.encoder.cqp,"crf":self.features.encoder.cqp,"keyint_sec":self.features.encoder.keyframe_seconds,"preset":self.features.encoder.preset}),
         )?;
         unsafe {
             let video = (self.lib.obs_video_encoder_create)(
@@ -744,7 +781,14 @@ impl StudioBackend for LibObsBackend {
 }
 impl Drop for LibObsBackend {
     fn drop(&mut self) {
+        let trace = std::env::var_os("LOGICCUT_CLEANUP_TRACE").is_some();
+        if trace {
+            eprintln!("cleanup: features begin");
+        }
         self.drop_features();
+        if trace {
+            eprintln!("cleanup: features done");
+        }
         if self.output.is_some() && self.stop_recording().is_err() {
             if let Some(output) = self.output.as_ref() {
                 unsafe {
@@ -754,13 +798,38 @@ impl Drop for LibObsBackend {
         }
         self.output.take();
         self.meters.clear();
+        if trace {
+            eprintln!("cleanup: meters done");
+        }
         unsafe {
             (self.lib.obs_set_output_source)(0, ptr::null_mut());
+            if trace {
+                eprintln!("cleanup: program cleared");
+            }
             for scene in self.scenes.values() {
+                // OBS 33 canvases retain scenes. Release the canvas reference
+                // before shutting video down, so capture threads cannot outlive
+                // the video mix they submit frames to.
+                if let Some(remove) = self.lib.optional.obs_source_remove {
+                    remove((self.lib.obs_scene_get_source)(*scene));
+                }
                 (self.lib.obs_scene_release)(*scene);
             }
+            if trace {
+                eprintln!("cleanup: scenes released");
+            }
             for source in self.sources.values() {
+                if let Some(remove) = self.lib.optional.obs_source_remove {
+                    remove(*source);
+                }
                 (self.lib.obs_source_release)(*source);
+            }
+            if trace {
+                eprintln!("cleanup: sources released");
+            }
+            (self.lib.obs_wait_for_destroy_queue)();
+            if trace {
+                eprintln!("cleanup: destruction queue drained");
             }
         }
         // _session shuts down only after all resources above are released.

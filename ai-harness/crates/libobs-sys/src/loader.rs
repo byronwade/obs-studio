@@ -249,7 +249,46 @@ impl ObsLibrary {
     }
 }
 static SESSION_LOCK: Mutex<()> = Mutex::new(());
+/// The OBS frontend owns a process-lifetime RTWorkQ startup reference. Hosts
+/// must do the same: WASAPI can otherwise lose its queue when a video capture
+/// source releases Media Foundation, then stall both capture and shutdown.
+#[cfg(windows)]
+struct RealTimeWorkQueue {
+    _library: Library,
+    shutdown: unsafe extern "system" fn() -> i32,
+}
+#[cfg(windows)]
+impl RealTimeWorkQueue {
+    fn start() -> Result<Self, LoadError> {
+        unsafe {
+            let library: Library =
+                libloading::os::windows::Library::load_with_flags("RTWorkQ.dll", 0x800)?.into();
+            let startup = *library.get::<unsafe extern "system" fn() -> i32>(b"RtwqStartup\0")?;
+            let shutdown = *library.get::<unsafe extern "system" fn() -> i32>(b"RtwqShutdown\0")?;
+            let result = startup();
+            if result < 0 {
+                return Err(LoadError::Path(format!(
+                    "RTWorkQ startup failed: {result:#x}"
+                )));
+            }
+            Ok(Self {
+                _library: library,
+                shutdown,
+            })
+        }
+    }
+}
+#[cfg(windows)]
+impl Drop for RealTimeWorkQueue {
+    fn drop(&mut self) {
+        unsafe {
+            (self.shutdown)();
+        }
+    }
+}
 pub struct ObsSession {
+    #[cfg(windows)]
+    _work_queue: RealTimeWorkQueue,
     library: Arc<ObsLibrary>,
     _guard: MutexGuard<'static, ()>,
     previous_log_handler: log_handler_t,
@@ -263,6 +302,8 @@ impl ObsSession {
                 return Err(LoadError::Busy);
             }
         }
+        #[cfg(windows)]
+        let work_queue = RealTimeWorkQueue::start()?;
         let mut previous_log_handler = None;
         let mut previous_log_param = std::ptr::null_mut();
         unsafe {
@@ -280,6 +321,8 @@ impl ObsSession {
             }
         }
         Ok(Self {
+            #[cfg(windows)]
+            _work_queue: work_queue,
             library,
             _guard: guard,
             previous_log_handler,
@@ -292,8 +335,15 @@ impl ObsSession {
 }
 impl Drop for ObsSession {
     fn drop(&mut self) {
+        let trace = std::env::var_os("LOGICCUT_CLEANUP_TRACE").is_some();
+        if trace {
+            eprintln!("cleanup: obs shutdown begin");
+        }
         unsafe {
             (self.library.obs_shutdown)();
+            if trace {
+                eprintln!("cleanup: obs shutdown done");
+            }
             (self.library.base_set_log_handler)(self.previous_log_handler, self.previous_log_param);
         }
     }
@@ -428,9 +478,21 @@ optional_api! {
     fn obs_data_array_release(*mut obs_data_array_t) -> ();
     fn obs_service_create(*const c_char, *const c_char, *mut obs_data_t, *mut obs_data_t) -> *mut obs_service_t;
     fn obs_service_release(*mut obs_service_t) -> ();
+    fn obs_service_get_ref(*mut obs_service_t) -> *mut obs_service_t;
+    fn obs_source_remove(*mut obs_source_t) -> ();
     fn obs_output_set_service(*mut obs_output_t, *mut obs_service_t) -> ();
     fn obs_output_set_media(*mut obs_output_t, *mut video_t, *mut audio_t) -> ();
     fn obs_output_get_frames_dropped(*const obs_output_t) -> i32;
+    fn obs_output_get_total_bytes(*const obs_output_t) -> u64;
+    fn obs_output_get_total_frames(*const obs_output_t) -> i32;
+    fn obs_view_create() -> *mut obs_view_t;
+    fn obs_view_destroy(*mut obs_view_t) -> ();
+    fn obs_view_set_source(*mut obs_view_t,u32,*mut obs_source_t) -> ();
+    fn obs_view_add(*mut obs_view_t) -> *mut video_t;
+    fn obs_view_remove(*mut obs_view_t) -> ();
+    fn obs_register_output_s(*const obs_output_info, usize) -> ();
+    fn obs_output_begin_data_capture(*mut obs_output_t,u32) -> bool;
+    fn obs_output_end_data_capture(*mut obs_output_t) -> ();
     fn obs_output_get_proc_handler(*const obs_output_t) -> *mut proc_handler_t;
     fn proc_handler_call(*mut proc_handler_t, *const c_char, *mut calldata_t) -> bool;
     fn calldata_get_string(*const calldata_t, *const c_char, *mut *const c_char) -> bool;

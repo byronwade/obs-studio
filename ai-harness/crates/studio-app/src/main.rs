@@ -43,6 +43,41 @@ fn main() {
         .expect("studio async runtime");
     tauri::async_runtime::set(async_runtime.handle().clone());
     let state = StudioState::production().expect("initialize studio");
+    let phase6 = Phase6::new(
+        state.clone(),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("harness root"),
+    );
+    if std::env::args().any(|a| a == "--phase6-live") {
+        if let Ok(cameras) = state.list_cameras(false) {
+            if let Some(camera) = cameras["connected_cameras"].as_array().and_then(|c| {
+                c.iter().find(|c| {
+                    c["name"]
+                        .as_str()
+                        .is_some_and(|s| s.to_lowercase().contains("c922"))
+                })
+            }) {
+                let _ = state.select_camera(
+                    camera["device_id"].as_str().unwrap_or("").into(),
+                    camera["name"].as_str().unwrap_or("").into(),
+                );
+            }
+        }
+        if let Ok(mics) = phase6.request("microphones", serde_json::json!({})) {
+            if let Some(mic) = mics["microphones"].as_array().and_then(|m| {
+                m.iter()
+                    .find(|m| m["name"].as_str().is_some_and(|s| s.contains("Shure MV7+")))
+            }) {
+                let _ = phase6.request("connect_microphone", mic.clone());
+            }
+        }
+    }
+    if std::env::args().any(|a| a == "--serve-ui") {
+        control_server::serve(phase6).expect("control server");
+        return;
+    }
     #[cfg(windows)]
     unsafe {
         extern "system" {
@@ -52,6 +87,7 @@ fn main() {
     }
     tauri::Builder::default()
         .manage(state)
+        .manage(phase6)
         .setup(|app| {
             if std::env::args().any(|a| a == "--verify-ui") {
                 app.get_webview_window("main").unwrap().hide()?;
@@ -65,6 +101,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            studio_phase6,
             studio_list_cameras,
             studio_refresh_cameras,
             studio_select_camera,

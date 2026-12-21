@@ -784,6 +784,7 @@ impl Inner {
 impl Drop for Inner {
     fn drop(&mut self) {
         self.droidcam_probe.take();
+        self.scene_preview.take();
         self.preview_server.take();
     }
 }
@@ -806,15 +807,17 @@ impl StudioState {
         self.execute(move |i| i.connect_droidcam(ip, port, mode, activate, usb_device))
     }
     pub fn shutdown(&self) -> StudioResult<()> {
+        let owner = self.owner.lock().map_err(|e| e.to_string())?.take();
+        let Some(owner) = owner else {
+            return Ok(());
+        };
         self.execute(|i| {
             i.shutting_down = true;
             Ok(())
         })?;
-        if let Some(owner) = self.owner.lock().map_err(|e| e.to_string())?.take() {
-            owner
-                .join()
-                .map_err(|_| "OBS owner thread panicked".to_string())?;
-        }
+        owner
+            .join()
+            .map_err(|_| "OBS owner thread panicked".to_string())?;
         Ok(())
     }
 }
@@ -874,7 +877,16 @@ pub fn studio_window_toggle_maximize(window: tauri::Window) -> StudioResult<()> 
     .map_err(|e| e.to_string())
 }
 #[tauri::command]
-pub fn studio_window_close(window: tauri::Window) -> StudioResult<()> {
+pub async fn studio_window_close(
+    window: tauri::Window,
+    state: tauri::State<'_, StudioState>,
+) -> StudioResult<()> {
+    // Keep the WebView, dispatcher and graphics resources alive until native
+    // capture has stopped. Joining OBS from RunEvent::Exit is too late for WGC.
+    let studio = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || studio.shutdown())
+        .await
+        .map_err(|e| e.to_string())??;
     window.close().map_err(|e| e.to_string())
 }
 #[tauri::command]

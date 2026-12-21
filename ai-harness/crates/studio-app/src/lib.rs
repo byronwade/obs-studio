@@ -182,13 +182,20 @@ impl LogicCutRunner for BoxRunner {
         self.0.run(r)
     }
 }
+pub mod ai_chat;
 mod benchmark;
+pub mod control_server;
+pub mod logiccut_bridge;
+pub mod phase6;
+pub mod scale;
+pub use phase6::{studio_phase6, Phase6};
 mod phase4;
 pub use benchmark::benchmark_live;
 mod preview_server;
 pub use phase4::*;
 
 struct Inner {
+    scene_preview: Option<preview_server::ScenePreview>,
     preview_server: Option<preview_server::PreviewServer>,
     camera_inventory: Value,
     camera_defaults: Value,
@@ -262,6 +269,7 @@ impl Inner {
         let restart_preview = self.preview_server.is_some()
             && matches!(name, "obs_configure_video" | "obs_start_recording");
         if restart_preview {
+            self.scene_preview.take();
             self.preview_server.take();
         }
         let mut response: Value = self
@@ -388,7 +396,28 @@ impl Inner {
             serde_json::from_value(input.clone()).map_err(|e| e.to_string())?;
         Ok(input)
     }
-    fn preview(&self) -> Value {
+    fn preview(&mut self) -> Value {
+        let transitions = self.server.controller.list_transitions();
+        let mut scene_preview = Value::Null;
+        if transitions["studio_mode"] == true {
+            if let (Backend::Native(backend), Some(name)) = (
+                self.server.controller.backend(),
+                transitions["preview"].as_str(),
+            ) {
+                let result = if let Some(preview) = &mut self.scene_preview {
+                    preview.select(name)
+                } else {
+                    preview_server::ScenePreview::start(backend.library(), name)
+                        .map(|preview| self.scene_preview = Some(preview))
+                };
+                scene_preview = match result {
+                    Ok(()) => self.scene_preview.as_ref().unwrap().status(),
+                    Err(error) => json!({"error":error}),
+                };
+            }
+        } else {
+            self.scene_preview.take();
+        }
         let scenes = self.server.controller.list_scenes();
         let items = scenes
             .get(self.active)
@@ -400,11 +429,16 @@ impl Inner {
                 .filter_map(|i|self.server.controller.backend().source_peak_db(&i.source.id)).collect::<Vec<_>>();
             json!({"track":track,"db":peaks.iter().copied().fold(-96.0f32,f32::max),"available":!peaks.is_empty(),"measurement":"maximum_routed_source_peak_dbfs"})
         }).collect::<Vec<_>>();
+        let source_levels = items.iter().map(|i| {
+            let peak = self.server.controller.backend().source_peak_db(&i.source.id);
+            json!({"id":i.source.id,"db":peak,"available":peak.is_some(),"measurement":"source_peak_dbfs"})
+        }).collect::<Vec<_>>();
         let mut preview = json!({"timestamp_ms":Utc::now().timestamp_millis(),"scene":scenes.get(self.active).map(|s|s.name.as_str()).unwrap_or(""),"width":1920,"height":1080,"fps":30,"obs_mode":self.runtime.obs_mode,"recording":self.server.controller.recording_status(),
-  "studio":{"status":self.server.controller.feature_status(),"transitions":self.server.controller.list_transitions()},"audio_levels_db":levels,"layers":items,"handoffs":self.jobs.lock().map(|v|v.clone()).unwrap_or(json!({})),"telemetry_note":"Live controller layers and measured routed source peaks; unavailable or stale audio samples are explicitly flagged"});
+  "studio":{"status":self.server.controller.feature_status(),"transitions":self.server.controller.list_transitions()},"audio_levels_db":levels,"source_levels_db":source_levels,"layers":items,"handoffs":self.jobs.lock().map(|v|v.clone()).unwrap_or(json!({})),"telemetry_note":"Live controller layers and individual source peaks; unavailable or stale audio samples are explicitly flagged"});
         if let (Some(out), Some(live)) = (preview.as_object_mut(), self.live_status().as_object()) {
             out.extend(live.clone());
         }
+        preview["scene_preview"] = scene_preview;
         preview
     }
 }
@@ -521,6 +555,42 @@ pub struct StudioState {
     owner: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 impl StudioState {
+    pub fn raw_tool(&self, name: String, args: Value) -> StudioResult<Value> {
+        self.execute(move |i| {
+            let result = i.call(&name, "Studio", args)?;
+            if let Some(program) = i.server.controller.list_transitions()["program"].as_str() {
+                if let Some(index) = i
+                    .server
+                    .controller
+                    .list_scenes()
+                    .iter()
+                    .position(|s| s.name == program)
+                {
+                    i.active = index;
+                }
+            }
+            Ok(result)
+        })
+    }
+    pub fn tool_catalog(&self) -> StudioResult<Value> {
+        self.execute(|i| {
+            let raw = i
+                .server
+                .handle_request(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+                .ok_or("No tool catalog")?;
+            let v: Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+            Ok(v["result"]["tools"].clone())
+        })
+    }
+    pub fn native_gateway(&self, op: String, args: Value) -> StudioResult<Value> {
+        self.execute(move |i| {
+            i.server
+                .controller
+                .backend_mut()
+                .feature(&op, &args)
+                .map_err(|e| e.to_string())
+        })
+    }
     pub fn production() -> StudioResult<Self> {
         Self::launch(false, None)
     }
@@ -575,6 +645,7 @@ impl StudioState {
                 });
                 let mut inner = Inner {
                     preview_server: None,
+                    scene_preview: None,
                     camera_inventory: json!({}),
                     camera_defaults: defaults,
                     active_camera: json!({}),

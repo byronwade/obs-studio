@@ -163,6 +163,8 @@ pub struct EncoderConfig {
     pub encoder_id: String,
     pub rate_control: String,
     pub bitrate_kbps: u32,
+    #[serde(default = "default_keyframe_seconds")]
+    pub keyframe_seconds: u32,
     pub cqp: u8,
     pub preset: String,
     pub container: String,
@@ -174,12 +176,16 @@ impl Default for EncoderConfig {
             encoder_id: "obs_x264".into(),
             rate_control: "CBR".into(),
             bitrate_kbps: 12000,
+            keyframe_seconds: 2,
             cqp: 20,
             preset: "veryfast".into(),
             container: "hybrid_mp4".into(),
             auto_remux: false,
         }
     }
+}
+fn default_keyframe_seconds() -> u32 {
+    2
 }
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -214,6 +220,8 @@ pub struct ObsStats {
     pub cpu_percent: f64,
     pub memory_mb: f64,
     pub active_outputs: Vec<String>,
+    #[serde(default)]
+    pub outputs: Value,
 }
 
 /// Variant schemas are the single source of truth for all public command surfaces.

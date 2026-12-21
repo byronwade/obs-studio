@@ -304,7 +304,9 @@ fn health(s: &Shared, url: &str) -> Value {
     });
     v["encode_errors"] = json!(f.encode_errors);
     v["active_clients"] = json!(s.active_clients.load(Ordering::Relaxed));
-    super::phase4::decorate_camera_status(&mut v);
+    if v["independent_view"] != true {
+        super::phase4::decorate_camera_status(&mut v);
+    }
     v
 }
 struct CountGuard<'a>(&'a AtomicUsize);
@@ -314,6 +316,7 @@ impl Drop for CountGuard<'_> {
     }
 }
 fn configure(stream: &TcpStream) {
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
@@ -479,6 +482,14 @@ pub struct PreviewServer {
 impl PreviewServer {
     pub fn start(lib: Arc<ffi::ObsLibrary>, metadata: Value) -> Result<Self, String> {
         let video = unsafe { (lib.obs_get_video)() };
+        Self::start_video(lib, metadata, video, true)
+    }
+    fn start_video(
+        lib: Arc<ffi::ObsLibrary>,
+        metadata: Value,
+        video: *mut ffi::video_t,
+        program: bool,
+    ) -> Result<Self, String> {
         if video.is_null() {
             return Err("OBS video is unavailable".into());
         }
@@ -587,10 +598,12 @@ impl PreviewServer {
             return Err("OBS raw video callback rejected".into());
         }
         server.connected = true;
-        unsafe {
-            add(std::ptr::null(), Some(activate_mix), param);
+        if program {
+            unsafe {
+                add(std::ptr::null(), Some(activate_mix), param);
+            }
+            server.mix_active = true;
         }
-        server.mix_active = true;
         server.worker = Some(
             thread::Builder::new()
                 .name("preview-listener".into())
@@ -622,6 +635,223 @@ impl PreviewServer {
         s.last_frame.store(0, Ordering::Relaxed);
         f.jpeg = Arc::new(vec![]);
     }
+}
+
+/// An independent OBS view, retained and destroyed on the OBS owner thread.
+pub struct ScenePreview {
+    activation: *mut ffi::obs_output_t,
+    server: Option<PreviewServer>,
+    lib: Arc<ffi::ObsLibrary>,
+    view: *mut ffi::obs_view_t,
+    name: String,
+    added: bool,
+}
+impl ScenePreview {
+    pub fn start(lib: Arc<ffi::ObsLibrary>, name: &str) -> Result<Self, String> {
+        let create = lib
+            .optional
+            .obs_view_create
+            .ok_or("OBS views unavailable")?;
+        lib.optional
+            .obs_view_destroy
+            .ok_or("OBS view cleanup unavailable")?;
+        lib.optional
+            .obs_view_remove
+            .ok_or("OBS view cleanup unavailable")?;
+        let mut preview = Self {
+            activation: std::ptr::null_mut(),
+            server: None,
+            view: unsafe { create() },
+            lib,
+            name: String::new(),
+            added: false,
+        };
+        if preview.view.is_null() {
+            return Err("OBS preview view allocation failed".into());
+        }
+        preview.select(name)?;
+        let video = unsafe {
+            (preview
+                .lib
+                .optional
+                .obs_view_add
+                .ok_or("OBS view output unavailable")?)(preview.view)
+        };
+        if video.is_null() {
+            return Err("OBS preview video unavailable".into());
+        }
+        preview.added = true;
+        // video_output_connect alone does not activate an OBS mix. A private
+        // raw-only output asks OBS to render this view without encoding or IO.
+        register_view_output(preview.lib.clone())?;
+        preview.activation = unsafe {
+            (preview.lib.obs_output_create)(
+                b"logiccut_preview_raw\0".as_ptr().cast(),
+                b"LogicCut preview activation\0".as_ptr().cast(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if preview.activation.is_null() {
+            return Err("Preview activation allocation failed".into());
+        }
+        unsafe {
+            (preview
+                .lib
+                .optional
+                .obs_output_set_media
+                .ok_or("Preview media binding unavailable")?)(
+                preview.activation,
+                video,
+                std::ptr::null_mut(),
+            );
+        }
+        if !unsafe { (preview.lib.obs_output_start)(preview.activation) } {
+            return Err("Preview mix activation failed".into());
+        }
+        preview.server = Some(PreviewServer::start_video(
+            preview.lib.clone(),
+            json!({"scene":name,"independent_view":true}),
+            video,
+            false,
+        )?);
+        Ok(preview)
+    }
+    pub fn select(&mut self, name: &str) -> Result<(), String> {
+        if self.name == name {
+            return Ok(());
+        }
+        let get = self
+            .lib
+            .optional
+            .obs_get_source_by_name
+            .ok_or("OBS scene lookup unavailable")?;
+        let set = self
+            .lib
+            .optional
+            .obs_view_set_source
+            .ok_or("OBS view selection unavailable")?;
+        let name_c = std::ffi::CString::new(name).map_err(|_| "Invalid preview scene")?;
+        let source = unsafe { get(name_c.as_ptr()) };
+        if source.is_null() {
+            return Err("Preview scene is unavailable".into());
+        }
+        unsafe {
+            set(self.view, 0, source);
+            (self.lib.obs_source_release)(source);
+        }
+        self.name = name.into();
+        if let Some(server) = &self.server {
+            server.reset_camera();
+        }
+        Ok(())
+    }
+    pub fn status(&self) -> Value {
+        let mut value = self
+            .server
+            .as_ref()
+            .map(|s| s.status())
+            .unwrap_or(json!({}));
+        value["scene"] = json!(self.name);
+        value["independent_view"] = json!(true);
+        value
+    }
+}
+impl Drop for ScenePreview {
+    fn drop(&mut self) {
+        self.server.take();
+        unsafe {
+            if !self.activation.is_null() {
+                (self.lib.obs_output_force_stop)(self.activation);
+                (self.lib.obs_output_release)(self.activation);
+                (self.lib.obs_wait_for_destroy_queue)();
+            }
+            if self.added {
+                if let Some(remove) = self.lib.optional.obs_view_remove {
+                    remove(self.view);
+                }
+            }
+            if !self.view.is_null() {
+                if let Some(destroy) = self.lib.optional.obs_view_destroy {
+                    destroy(self.view);
+                }
+            }
+        }
+    }
+}
+
+static VIEW_LIBRARY: Mutex<Weak<ffi::ObsLibrary>> = Mutex::new(Weak::new());
+struct ViewOutput {
+    lib: Arc<ffi::ObsLibrary>,
+    output: *mut ffi::obs_output_t,
+}
+unsafe extern "C" fn view_name(_: *mut c_void) -> *const std::ffi::c_char {
+    b"LogicCut private raw preview\0".as_ptr().cast()
+}
+unsafe extern "C" fn view_create(
+    _: *mut ffi::obs_data_t,
+    output: *mut ffi::obs_output_t,
+) -> *mut c_void {
+    match VIEW_LIBRARY.lock().ok().and_then(|v| v.upgrade()) {
+        Some(lib) => Box::into_raw(Box::new(ViewOutput { lib, output })).cast(),
+        None => std::ptr::null_mut(),
+    }
+}
+unsafe extern "C" fn view_destroy(data: *mut c_void) {
+    if !data.is_null() {
+        drop(Box::from_raw(data.cast::<ViewOutput>()));
+    }
+}
+unsafe extern "C" fn view_start(data: *mut c_void) -> bool {
+    let view = &*data.cast::<ViewOutput>();
+    (view.lib.optional.obs_output_begin_data_capture.unwrap())(view.output, 0)
+}
+unsafe extern "C" fn view_stop(data: *mut c_void, _: u64) {
+    let view = &*data.cast::<ViewOutput>();
+    (view.lib.optional.obs_output_end_data_capture.unwrap())(view.output);
+}
+fn register_view_output(lib: Arc<ffi::ObsLibrary>) -> Result<(), String> {
+    lib.optional
+        .obs_output_begin_data_capture
+        .ok_or("Raw output capture unavailable")?;
+    lib.optional
+        .obs_output_end_data_capture
+        .ok_or("Raw output cleanup unavailable")?;
+    *VIEW_LIBRARY
+        .lock()
+        .map_err(|_| "Preview registry unavailable")? = Arc::downgrade(&lib);
+    let enumerate = lib
+        .optional
+        .obs_enum_output_types
+        .ok_or("Output inventory unavailable")?;
+    let mut index = 0;
+    loop {
+        let mut id = std::ptr::null();
+        if !unsafe { enumerate(index, &mut id) } {
+            break;
+        }
+        if !id.is_null()
+            && unsafe { std::ffi::CStr::from_ptr(id) }.to_bytes() == b"logiccut_preview_raw"
+        {
+            return Ok(());
+        }
+        index += 1;
+    }
+    let mut info: ffi::obs_output_info = unsafe { std::mem::zeroed() };
+    info.id = b"logiccut_preview_raw\0".as_ptr().cast();
+    info.flags = ffi::OBS_OUTPUT_VIDEO;
+    info.get_name = Some(view_name);
+    info.create = Some(view_create);
+    info.destroy = Some(view_destroy);
+    info.start = Some(view_start);
+    info.stop = Some(view_stop);
+    info.raw_video = Some(activate_mix);
+    unsafe {
+        (lib.optional
+            .obs_register_output_s
+            .ok_or("Output registration unavailable")?)(&info, std::mem::size_of_val(&info));
+    }
+    Ok(())
 }
 impl Drop for PreviewServer {
     fn drop(&mut self) {
@@ -680,6 +910,15 @@ mod tests {
     }
     #[global_allocator]
     static ALLOCATOR: CountingAllocator = CountingAllocator;
+    #[test]
+    fn independent_scene_health_does_not_require_a_camera_source() {
+        let s = Shared::new(json!({"independent_view":true}), 16, 16);
+        s.raw_frames.store(10, Ordering::Relaxed);
+        s.last_frame.store(1, Ordering::Relaxed);
+        s.last_non_black.store(1, Ordering::Relaxed);
+        let result = health(&s, "http://127.0.0.1:1/preview.mjpg");
+        assert_eq!(result["has_non_black_frame"], true);
+    }
     #[test]
     fn callback_is_idle_without_allocating_and_latest_slot_overwrites() {
         let s = Arc::new(Shared::new(json!({}), 16, 16));

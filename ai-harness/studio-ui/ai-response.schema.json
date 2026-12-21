@@ -1,0 +1,1 @@
+{"type":"object","additionalProperties":false,"required":["reply","calls"],"properties":{"reply":{"type":"string"},"calls":{"type":"array","maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["tool","arguments_json"],"properties":{"tool":{"type":"string"},"arguments_json":{"type":"string"}}}}}}

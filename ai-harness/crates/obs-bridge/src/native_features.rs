@@ -44,6 +44,7 @@ pub(super) struct NativeFeatures {
     cpu: *mut ffi::os_cpu_usage_info_t,
     hotkeys: BTreeMap<String, HotkeyBinding>,
     pub(super) hotkey_queue: Arc<Mutex<Vec<String>>>,
+    stats_samples: BTreeMap<String, (Instant, u64)>,
 }
 impl Default for NativeFeatures {
     fn default() -> Self {
@@ -63,6 +64,7 @@ impl Default for NativeFeatures {
             cpu: ptr::null_mut(),
             hotkeys: BTreeMap::new(),
             hotkey_queue: Arc::new(Mutex::new(vec![])),
+            stats_samples: BTreeMap::new(),
         }
     }
 }
@@ -177,6 +179,9 @@ impl LibObsBackend {
         Ok(())
     }
     fn make_output(&self, id: &str, settings: Value, encoded: bool) -> Result<Output> {
+        if id == "replay_buffer" || id == "ffmpeg_muxer" {
+            self.prepare_mux_helper()?;
+        }
         if encoded {
             self.ensure_module("obs-ffmpeg")?;
         }
@@ -204,12 +209,13 @@ impl LibObsBackend {
             lib: self.lib.clone(),
             raw,
             encoders: vec![],
+            service: ptr::null_mut(),
         };
         if encoded {
             let id = c(&self.resolve_encoder(&self.features.encoder.encoder_id)?)?;
             let settings = Data::new(
                 &self.lib,
-                &json!({"rate_control":if self.features.encoder.encoder_id=="obs_x264"&&self.features.encoder.rate_control=="CQP"{"CRF"}else{&self.features.encoder.rate_control},"bitrate":self.features.encoder.bitrate_kbps,"cqp":self.features.encoder.cqp,"cq":self.features.encoder.cqp,"crf":self.features.encoder.cqp,"preset":self.features.encoder.preset,"keyint_sec":2}),
+                &json!({"rate_control":if self.features.encoder.encoder_id=="obs_x264"&&self.features.encoder.rate_control=="CQP"{"CRF"}else{&self.features.encoder.rate_control},"bitrate":self.features.encoder.bitrate_kbps,"cqp":self.features.encoder.cqp,"cq":self.features.encoder.cqp,"crf":self.features.encoder.cqp,"preset":self.features.encoder.preset,"keyint_sec":self.features.encoder.keyframe_seconds}),
             )?;
             let video = unsafe {
                 (self.lib.obs_video_encoder_create)(
@@ -439,6 +445,35 @@ impl LibObsBackend {
     }
     pub(super) fn feature_operation(&mut self, op: &str, args: &Value) -> Result<Value> {
         match op {
+            "phase6_start_destination" => {
+                let id = required_str(args, "id")?;
+                let name = format!("destination:{id}");
+                if self.features.outputs.contains_key(&name) {
+                    return Err(Error::State("Destination is already active".into()));
+                }
+                if self
+                    .features
+                    .outputs
+                    .keys()
+                    .filter(|n| n.starts_with("destination:"))
+                    .count()
+                    >= 8
+                {
+                    return Err(Error::State("Maximum 8 destinations".into()));
+                }
+                let server = required_str(args, "server_url")?;
+                let key = required_str(args, "stream_key")?;
+                self.feature("configure_stream",&json!({"service":"Custom RTMP","protocol":"rtmp","server_url":server,"stream_key":key}))?;
+                let mut out = self.make_output("rtmp_output", json!({}), true)?;
+                unsafe {
+                    out.service = (optional!(self.lib, obs_service_get_ref))(self.features.service);
+                    (optional!(self.lib, obs_output_set_service))(out.raw, out.service);
+                }
+                self.start_feature_output(&name, out)
+            }
+            "phase6_stop_destination" => {
+                self.stop_feature_output(&format!("destination:{}", required_str(args, "id")?))
+            }
             "update_droidcam" => self.update_droidcam_native(args),
             "set_profile" | "set_studio_mode" | "set_preview_scene" => Ok(json!({"applied":true})),
             "configure_video" => {
@@ -732,13 +767,12 @@ impl LibObsBackend {
                     "srt" => "ffmpeg_mpegts_muxer",
                     _ => "rtmp_output",
                 };
-                let out=self.make_output(id,json!({"url":config["server_url"],"server":config["server_url"],"key":config["stream_key"]}),true)?;
+                let mut out=self.make_output(id,json!({"url":config["server_url"],"server":config["server_url"],"key":config["stream_key"]}),true)?;
                 {
                     unsafe {
-                        (optional!(self.lib, obs_output_set_service))(
-                            out.raw,
-                            self.features.service,
-                        );
+                        out.service =
+                            (optional!(self.lib, obs_service_get_ref))(self.features.service);
+                        (optional!(self.lib, obs_output_set_service))(out.raw, out.service);
                     }
                 }
                 self.start_feature_output("stream", out)
@@ -890,13 +924,34 @@ impl LibObsBackend {
                 {
                     outputs.push("recording".into());
                 }
+                let mut output_stats = serde_json::Map::new();
+                let now = Instant::now();
+                let total_bytes = optional!(self.lib, obs_output_get_total_bytes);
+                let total_frames = optional!(self.lib, obs_output_get_total_frames);
+                for (name, output) in &self.features.outputs {
+                    let active = unsafe { (self.lib.obs_output_active)(output.raw) };
+                    let bytes = unsafe { total_bytes(output.raw) };
+                    let previous = self
+                        .features
+                        .stats_samples
+                        .insert(name.clone(), (now, bytes));
+                    let bitrate = previous.and_then(|(at, before)| {
+                        let elapsed = now.duration_since(at).as_secs_f64();
+                        (active && bytes >= before && elapsed > 0.05)
+                            .then(|| (bytes - before) as f64 * 8.0 / elapsed / 1000.0)
+                    });
+                    output_stats.insert(name.clone(), json!({"active":active,"total_bytes":bytes,
+                        "total_frames":unsafe { total_frames(output.raw) },
+                        "dropped_frames":unsafe { dropped_fn(output.raw) },"bitrate_kbps":bitrate,"rtt_ms":null}));
+                }
                 Ok(json!(ObsStats {
                     fps,
                     dropped_frames: dropped,
                     skipped_frames: skipped as u64,
                     cpu_percent: cpu,
                     memory_mb: memory,
-                    active_outputs: outputs
+                    active_outputs: outputs,
+                    outputs: Value::Object(output_stats)
                 }))
             }
             _ => Err(Error::Native(format!("Unknown native operation {op}"))),
@@ -953,12 +1008,14 @@ impl LibObsBackend {
         self.meters.clear();
         for (_, scene) in std::mem::take(&mut self.scenes) {
             unsafe {
+                (optional!(self.lib, obs_source_remove))((self.lib.obs_scene_get_source)(scene));
                 (self.lib.obs_scene_release)(scene);
             }
         }
         self.items.clear();
         for (_, source) in std::mem::take(&mut self.sources) {
             unsafe {
+                (optional!(self.lib, obs_source_remove))(source);
                 (self.lib.obs_source_release)(source);
             }
         }
@@ -1110,6 +1167,7 @@ impl LibObsBackend {
         Ok(())
     }
     pub(super) fn drop_features(&mut self) {
+        let trace = std::env::var_os("LOGICCUT_CLEANUP_TRACE").is_some();
         for (_, binding) in std::mem::take(&mut self.features.hotkeys) {
             if let Some(f) = self.lib.optional.obs_hotkey_unregister {
                 unsafe {
@@ -1127,15 +1185,24 @@ impl LibObsBackend {
             drop(out);
         }
         unsafe {
+            if trace {
+                eprintln!("cleanup: service release");
+            }
             if !self.features.service.is_null() {
                 if let Some(f) = self.lib.optional.obs_service_release {
                     f(self.features.service);
                 }
             }
+            if trace {
+                eprintln!("cleanup: transition release");
+            }
             if !self.features.transition.is_null() {
                 (self.lib.obs_source_release)(self.features.transition);
             }
             if !self.features.cpu.is_null() {
+                if trace {
+                    eprintln!("cleanup: cpu release");
+                }
                 if let Some(f) = self.lib.optional.os_cpu_usage_info_destroy {
                     f(self.features.cpu);
                 }

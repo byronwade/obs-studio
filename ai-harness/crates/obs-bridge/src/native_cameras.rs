@@ -131,6 +131,23 @@ impl LibObsBackend {
 
     pub(super) fn camera_feature(&mut self, op: &str, args: &Value) -> Result<Value> {
         match op {
+            "phase4_list_microphones" => {
+                let raw = unsafe {
+                    (optional!(self.lib, obs_source_create_private))(
+                        c("wasapi_input_capture")?.as_ptr(),
+                        c("Microphone discovery")?.as_ptr(),
+                        ptr::null_mut(),
+                    )
+                };
+                if raw.is_null() {
+                    return Err(Error::Native("Microphone discovery unavailable".into()));
+                }
+                let result = self.property_list(raw, "device_id");
+                unsafe {
+                    (self.lib.obs_source_release)(raw);
+                }
+                Ok(json!({"microphones":result?}))
+            }
             "phase4_list_cameras" => {
                 let dshow_loaded = self.input_loaded("dshow_input")?;
                 let droidcam_loaded = self.input_loaded("droidcam_obs")?;
