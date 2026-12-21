@@ -1,0 +1,208 @@
+{
+  "started_utc": "2026-12-21T04:31:47.940207+00:00",
+  "cwd": "C:\\Users\\bcw19\\Documents\\Codex\\logiccut-obs-studio\\ai-harness",
+  "commands": [
+    {
+      "name": "workspace-tests",
+      "argv": [
+        "cargo",
+        "test",
+        "--workspace"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 32.578,
+      "log": "target\\phase3-verification\\20261221T043147940207\\workspace-tests.log",
+      "sha256": "e398aec93d8677ab68f2a02582219758665e7abab36ffa0fec7d7dda8479093e"
+    },
+    {
+      "name": "studio-build",
+      "argv": [
+        "cargo",
+        "build",
+        "--bin",
+        "logiccut-studio"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 1.157,
+      "log": "target\\phase3-verification\\20261221T043147940207\\studio-build.log",
+      "sha256": "06d3e519569c4e8dbdfc4df4a1fe521eae300215860e0ca5f2c7d7fcb1e2c830"
+    },
+    {
+      "name": "ui",
+      "argv": [
+        "C:\\Python312\\python.exe",
+        "scripts/verify_ui.py"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 61.547,
+      "log": "target\\phase3-verification\\20261221T043147940207\\ui.log",
+      "sha256": "f96ffe9c48dff80a7e25006bf32f2a13d24fd5396487d2bbd9e0e43b96e01799"
+    },
+    {
+      "name": "rust-ui-bridge",
+      "argv": [
+        "C:\\Python312\\python.exe",
+        "scripts/verify_bridge.py"
+      ],
+      "exit_code": 0,
+      "duration_seconds": 17.282,
+      "log": "target\\phase3-verification\\20261221T043147940207\\rust-ui-bridge.log",
+      "sha256": "a634dc11cc20aba7321f57d3c6f2d2e4184b60a10d61cfcb31a2767b56d5c06c"
+    }
+  ],
+  "passed": true,
+  "LIBCLANG_PATH": "C:\\Program Files\\LLVM\\bin",
+  "rust_tests": {
+    "passed": 48,
+    "failed": 0
+  },
+  "ui": {
+    "passed": true,
+    "html_errors": 0,
+    "browser_errors": 0,
+    "external_requests": 0,
+    "layout_checks": 64,
+    "occlusion_checks": 61,
+    "receipt": "target\\ui-verification\\20261221T043222699410\\verification.json",
+    "sha256": "2573e9218cb432e4021998d0f0f8af325005b9781dcddebd1dc99c39cd70d604",
+    "disk": {
+      "free_before_bytes": 39911636992,
+      "reserve_bytes": 8589934592,
+      "artifact_budget_bytes": 134217728,
+      "artifact_bytes": 2137075,
+      "free_after_bytes": 39879118848
+    }
+  },
+  "rust_ui_bridge": {
+    "passed": true,
+    "errors": [],
+    "external_requests": [],
+    "rust_calls": 112,
+    "commands": [
+      "studio_add_filter",
+      "studio_bootstrap",
+      "studio_configure_droidcam",
+      "studio_configure_encoder",
+      "studio_configure_replay_buffer",
+      "studio_configure_stream",
+      "studio_configure_video",
+      "studio_get_stats",
+      "studio_import_scene_collection",
+      "studio_list_plugins",
+      "studio_list_profiles",
+      "studio_live_preview_frame",
+      "studio_run_ai_prompt",
+      "studio_save_replay",
+      "studio_select_scene",
+      "studio_set_audio_mixer",
+      "studio_set_audio_tracks",
+      "studio_set_hotkey",
+      "studio_set_preview_scene",
+      "studio_set_profile",
+      "studio_set_studio_mode",
+      "studio_set_transform",
+      "studio_set_transition",
+      "studio_start_recording",
+      "studio_start_replay_buffer",
+      "studio_start_stream",
+      "studio_start_virtual_cam",
+      "studio_stop_recording",
+      "studio_stop_replay_buffer",
+      "studio_stop_stream",
+      "studio_stop_virtual_cam",
+      "studio_transition_to_program",
+      "studio_trigger_hotkey"
+    ]
+  },
+  "git": {
+    "status": [
+      " M ai-harness/Cargo.lock",
+      " A ai-harness/PHASE3-TODO.md",
+      " A ai-harness/PHASE3-VERIFICATION.json",
+      " A ai-harness/PHASE3.md",
+      " M ai-harness/crates/libobs-sys/Cargo.toml",
+      " M ai-harness/crates/libobs-sys/build.rs",
+      " M ai-harness/crates/libobs-sys/src/loader.rs",
+      " M ai-harness/crates/logiccut-mcp/Cargo.toml",
+      " M ai-harness/crates/logiccut-mcp/src/lib.rs",
+      " M ai-harness/crates/logiccut-mcp/tests/rpc.rs",
+      " M ai-harness/crates/obs-bridge/src/backend.rs",
+      " A ai-harness/crates/obs-bridge/src/feature_controller.rs",
+      " A ai-harness/crates/obs-bridge/src/features.rs",
+      " M ai-harness/crates/obs-bridge/src/lib.rs",
+      " M ai-harness/crates/obs-bridge/src/models.rs",
+      " M ai-harness/crates/obs-bridge/src/native.rs",
+      " A ai-harness/crates/obs-bridge/src/native_features.rs",
+      " A ai-harness/crates/obs-bridge/tests/phase3.rs",
+      " A ai-harness/crates/studio-app/src/feature_commands.rs",
+      " A ai-harness/crates/studio-app/src/feature_prompts.rs",
+      " M ai-harness/crates/studio-app/src/headless.rs",
+      " M ai-harness/crates/studio-app/src/lib.rs",
+      " M ai-harness/crates/studio-app/src/main.rs",
+      " M ai-harness/crates/studio-app/src/prompts.rs",
+      " M ai-harness/crates/studio-app/tests/ipc.rs",
+      " A ai-harness/scripts/phase3-cases.json",
+      " M ai-harness/scripts/verify_bridge.py",
+      " A ai-harness/scripts/verify_phase3.py",
+      " M ai-harness/scripts/verify_ui.py",
+      " A ai-harness/studio-ui/phase3.js",
+      " M ai-harness/studio-ui/prototype.html"
+    ],
+    "outside_ai_harness": []
+  },
+  "live_collection": {
+    "path": "C:\\Users\\bcw19\\AppData\\Roaming\\obs-studio\\basic\\scenes\\Leaks_and_Logic.json",
+    "sha256_before": "b0ca07625e12acbb9c3fe7a8a8c11e5524a95a1c2647bc40c60b0a19e8e99e29",
+    "sha256_after": "b0ca07625e12acbb9c3fe7a8a8c11e5524a95a1c2647bc40c60b0a19e8e99e29"
+  },
+  "binary": {
+    "path": "target/debug/logiccut-studio.exe",
+    "sha256": "12c0c2e0b11300c828b659742a7201ddc0c21b64c5bbc6385dc5d336d199d7ee"
+  },
+  "source_files_unchanged": true,
+  "source_sha256": {
+    ".cargo\\config.toml": "aabd2af12e26033cb8de9b63841b54574718406e4479b47e41bc0d92fc6f14e0",
+    "Cargo.lock": "5628500a338cc8ba420527b739fcaf5b78613057175bc25642f371f1259d7be8",
+    "Cargo.toml": "5a510baf0c97339c851e1271cf2d9fdefeb923d5abc97c31cf75433c21a98103",
+    "crates\\libobs-sys\\build.rs": "455f40940f69cb628dce4714c0298a527b6405bb18a6f2a95118ef182658d448",
+    "crates\\libobs-sys\\Cargo.toml": "0085fa26365d7fe2f784dd0ed0bc2b8d28c3fd3d49ef793ae1e4135de240dbcd",
+    "crates\\libobs-sys\\src\\lib.rs": "8bcc0c5d4f6308e27c566caa8e7878be4a8bb98c2dedddcd88796a57eb831da3",
+    "crates\\libobs-sys\\src\\loader.rs": "7d363695c9e272a59c8d5babd39387c4ebd6529255b3690817b7c4ef9e3046f7",
+    "crates\\logiccut-mcp\\Cargo.toml": "ca4d0e7ac344eedcb2f3091e898a6ebc0769c7d7db7a84bbb3ebf451218d3e84",
+    "crates\\logiccut-mcp\\src\\lib.rs": "67bfeff9ae43326a46885b669dfa020d6ff72500171ef744731503a04d5a27a1",
+    "crates\\logiccut-mcp\\src\\main.rs": "cef6ced8b6a91cb950731e077b2c09c7c899813fd6d943018ef255a70c34f4a6",
+    "crates\\logiccut-mcp\\src\\runner.rs": "ec1969f69a00a66a2605262efda715ed1b38d0a3705a481afe8cc3d7e86051c1",
+    "crates\\logiccut-mcp\\tests\\rpc.rs": "6af25b49f27f737b772d2542edc8ba2b6fe9795efaca3510c4894ef90b3d371c",
+    "crates\\obs-bridge\\Cargo.toml": "7ab924aeb0a62150aabdc882a31847fbeef9cce44ffc322f2603e1c55fd11863",
+    "crates\\obs-bridge\\src\\backend.rs": "c7252b8647f4a13d49c5b7a9010304c3cfaf826711c7c4d4f18403dd9e665c65",
+    "crates\\obs-bridge\\src\\feature_controller.rs": "3e1f78ec8713b67712cd7d0b80aab827558bccdd18c82ea1a06b54420e2d37ea",
+    "crates\\obs-bridge\\src\\features.rs": "eaf29315e768388edbc3f19bb32c4a2e11d280adb2f3e47d53e171f1b1b759da",
+    "crates\\obs-bridge\\src\\lib.rs": "e1f82268f90f400c773cf7ef5db884272128ab8125aca9863e03234a98c301d4",
+    "crates\\obs-bridge\\src\\models.rs": "4cdde5e2ef9f52825c02206c38ce65768fc577d6cce1508d36bf63f2b3e5b678",
+    "crates\\obs-bridge\\src\\native.rs": "49003bfb6c597bf67fb374754a1656bee1af3f090915a05907b570712942f663",
+    "crates\\obs-bridge\\src\\native_features.rs": "522b4d406e838f323beab7465a7fb34a7018b2af2fff7ee65787a6bcd4dc9538",
+    "crates\\obs-bridge\\tests\\phase3.rs": "a7c3729628261a1b83a0db9cdb3f1b90a139d64245fb2df74960be99a03b57d1",
+    "crates\\obs-bridge\\tests\\studio.rs": "f03509ff48ea3ce180595dae62e3d15333927d35e48a1254a0aa1857d2ce88cb",
+    "crates\\studio-app\\build.rs": "487059eaf8a947b80f20a9aacac038a5047b2ad69d2401b827376c67d6fe847f",
+    "crates\\studio-app\\Cargo.toml": "b296f4fcdd9d687a0ceccc5a7b9c605ae0a8f2a36d50f1366c2db2707a56703c",
+    "crates\\studio-app\\src\\commands.rs": "56e0f163d203e9c014345b5eea0470e84234ac64065053f586c9fc7bed3ac988",
+    "crates\\studio-app\\src\\feature_commands.rs": "1191f1379b65f42ff00f86846d653269c1546e29ca9eab83636c39ddcc5d916b",
+    "crates\\studio-app\\src\\feature_prompts.rs": "7f8331428d234aca046a921d6681b53aafa454a7314fff4ad434ce571b64fcb8",
+    "crates\\studio-app\\src\\headless.rs": "55bc11aae4b9b304ad85ed73b0cc86dcf2afd10f8711d20878ae6d31d34a3d1d",
+    "crates\\studio-app\\src\\lib.rs": "8cc0fc19521022e4e1cdcab900733f2f7a17ad702e80155685e4aae4d7c5ba18",
+    "crates\\studio-app\\src\\main.rs": "7f887e1e6916495a8f73b6e656ee6211451b9cb75c4ed824cc4873c5dd8843db",
+    "crates\\studio-app\\src\\prompts.rs": "7c8d85ca9e42416993695e6cf391ff20e7388c1a7e7baf6160567ea09a76f603",
+    "crates\\studio-app\\tests\\ipc.rs": "3fc2383a42070efd14ffec7014b25382e562cae8be48ccab9520459a7d0b39fd",
+    "scripts\\phase3-cases.json": "0adf1b7abd76f163aad3e2e00bb52903f7c73340e3673ac8d3e4fbbbb9095938",
+    "scripts\\verify_bridge.py": "979d36eda6a13e4323cdefb83839ae48229d60563e184c2db3f9b2394ee40913",
+    "scripts\\verify_desktop.py": "eeeae816f74362fce4d143751f0cf84f3be550c730d0bde22e837a27452a1425",
+    "scripts\\verify_phase1.py": "601e29638ca8bb33c3fbf356f72db49fff332ffeb8e8586a438aae653b7498cf",
+    "scripts\\verify_phase3.py": "c57eaa9c6bd6385535746bfef4435232f23a60937191317c2b32536bce75c60b",
+    "scripts\\verify_ui.py": "bcddfc774e3436a3ee0f0afa8550766ee315ee8a1d8c345854e837d362e2a02f",
+    "studio-ui\\phase3.js": "bf239083130aa295660daabcafb1443f1074d7edfd2496faefd30df241ea35c4",
+    "studio-ui\\prototype-v1-backup.html": "d3e2bf88b57c50d536dbc966f6b1a3ef6a2e8961835dd37c4df0eac236fe7d47",
+    "studio-ui\\prototype.html": "f766306bbfc1f76d251d2d5c273c02e828d383090e4c032f78e6fd004fd5f4a7"
+  },
+  "profile_files_unchanged": true,
+  "completed_utc": "2026-12-21T04:33:40.979586+00:00"
+}

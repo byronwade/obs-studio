@@ -297,3 +297,121 @@ fn empty_scenes_and_invalid_structured_operations_do_not_kill_owner() {
     assert_eq!(s.bootstrap().unwrap().active_scene, "Empty");
     assert_eq!(s.live_preview_frame().unwrap()["layers"], json!([]));
 }
+
+#[test]
+fn phase3_every_ipc_command_and_stream_key_redaction_in_events_and_status() {
+    let state = mock();
+    state.create_scene("Preview".into()).unwrap();
+    let events = Arc::new(Mutex::new(Vec::<ToolCall>::new()));
+    let capture = events.clone();
+    state
+        .set_tool_events(move |c| capture.lock().unwrap().push(c))
+        .unwrap();
+    let cases: Vec<(String, Value)> =
+        serde_json::from_str(include_str!("../../../scripts/phase3-cases.json")).unwrap();
+    for (name, args) in cases {
+        let command = name.replacen("obs_", "studio_", 1);
+        let result =
+            handle_ipc(&state, &command, args).unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert!(!result.to_string().contains("PHASE3-SECRET"));
+    }
+    let events = serde_json::to_string(&*events.lock().unwrap()).unwrap();
+    assert!(!events.contains("PHASE3-SECRET"));
+    assert!(events.contains("***"));
+    assert_eq!(state.bootstrap().unwrap().active_scene, "Imported");
+    let raw = state.export_scene_collection().unwrap();
+    assert_eq!(raw["unknown"]["keep"], true);
+}
+#[test]
+fn phase3_natural_language_intents_execute_the_matching_tools() {
+    let state = mock();
+    state.create_scene("Preview".into()).unwrap();
+    for (prompt, tool) in [
+        ("List plugins", "obs_list_plugins"),
+        ("List capabilities", "obs_list_capabilities"),
+        (
+            "Configure DroidCam 192.168.1.20 port 4747 audio",
+            "obs_configure_droidcam",
+        ),
+        ("Enable Studio Mode", "obs_set_studio_mode"),
+        ("Preview Preview", "obs_set_preview_scene"),
+        ("Use fade transition 450ms", "obs_set_transition"),
+        ("Transition to program", "obs_transition_to_program"),
+        (
+            "Configure stream rtmps://example.invalid/live key INTENT-SECRET",
+            "obs_configure_stream",
+        ),
+        ("Start streaming", "obs_start_stream"),
+        ("Stop streaming", "obs_stop_stream"),
+        ("Start virtual camera", "obs_start_virtual_cam"),
+        ("Stop virtual camera", "obs_stop_virtual_cam"),
+        (
+            "Configure replay seconds 30 mb 512",
+            "obs_configure_replay_buffer",
+        ),
+        ("Start replay", "obs_start_replay_buffer"),
+        ("Save replay", "obs_save_replay"),
+        ("Stop replay", "obs_stop_replay_buffer"),
+        ("List profiles", "obs_list_profiles"),
+        ("Set profile Intent", "obs_set_profile"),
+        (
+            "Configure x264 encoder CQP 20 bitrate 8000 mov",
+            "obs_configure_encoder",
+        ),
+        ("List hotkeys", "obs_list_hotkeys"),
+        (
+            "Set hotkey toggle_studio_mode keys Ctrl+Shift+F9",
+            "obs_set_hotkey",
+        ),
+        ("Trigger hotkey toggle_studio_mode", "obs_trigger_hotkey"),
+        ("Show stats", "obs_get_stats"),
+    ] {
+        let result = state
+            .run_ai_prompt(prompt.into())
+            .unwrap_or_else(|e| panic!("{prompt}: {e}"));
+        assert_eq!(result.tool_calls[0].name, tool);
+        assert_eq!(
+            result.tool_calls[0].status, "complete",
+            "{prompt}: {:?}",
+            result.tool_calls
+        );
+        assert!(!serde_json::to_string(&result)
+            .unwrap()
+            .contains("INTENT-SECRET"));
+    }
+    state.select_scene(MAIN.into()).unwrap();
+    let result = state
+        .run_ai_prompt("Enable audio monitor only".into())
+        .unwrap();
+    assert_eq!(result.tool_calls[0].name, "obs_set_audio_mixer");
+    assert_eq!(result.tool_calls[0].status, "complete");
+    let raw = r#"Import scene collection {"sources":[{"name":"Imported","id":"scene","settings":{"items":[]}}]}"#;
+    let result = state.run_ai_prompt(raw.into()).unwrap();
+    assert_eq!(result.tool_calls[0].name, "obs_import_scene_collection");
+    assert_eq!(result.tool_calls[0].status, "complete");
+}
+
+#[test]
+fn phase3_bootstrap_reflects_ai_output_controls_and_masks_stream_config() {
+    let state = mock();
+    state
+        .run_ai_prompt("Configure stream rtmps://example.invalid/live key STATUS-SECRET".into())
+        .unwrap();
+    state.run_ai_prompt("Start streaming".into()).unwrap();
+    state.run_ai_prompt("Start virtual camera".into()).unwrap();
+    state
+        .run_ai_prompt("Configure replay seconds 30 mb 512".into())
+        .unwrap();
+    state.run_ai_prompt("Start replay".into()).unwrap();
+    let status = state.bootstrap().unwrap().studio["status"].clone();
+    assert_eq!(status["stream"]["active"], true);
+    assert_eq!(status["virtual_cam"]["active"], true);
+    assert_eq!(status["replay_buffer"]["active"], true);
+    assert_eq!(status["stream"]["config"]["stream_key"], "***");
+    assert!(!status.to_string().contains("STATUS-SECRET"));
+    state.run_ai_prompt("Stop streaming".into()).unwrap();
+    assert_eq!(
+        state.bootstrap().unwrap().studio["status"]["stream"]["active"],
+        false
+    );
+}

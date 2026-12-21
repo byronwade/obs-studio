@@ -1,5 +1,8 @@
 //! Validated studio operations, deterministic mock execution, and an opt-in real OBS adapter.
 mod backend;
+mod feature_controller;
+mod features;
+pub use features::*;
 mod models;
 mod native;
 pub use backend::*;
@@ -52,6 +55,7 @@ pub struct ObsController<B: StudioBackend> {
     pending_manifest: Option<StudioManifest>,
     track_names: BTreeMap<u8, String>,
     active_scene: Option<String>,
+    features: FeatureState,
 }
 impl<B: StudioBackend> ObsController<B> {
     pub fn new(backend: B) -> Self {
@@ -65,12 +69,16 @@ impl<B: StudioBackend> ObsController<B> {
             pending_manifest: None,
             track_names: (1..=6).map(|i| (i, format!("Track {i}"))).collect(),
             active_scene: None,
+            features: FeatureState::default(),
         }
     }
     fn id(&mut self, prefix: &str) -> String {
         let id = format!("{prefix}-{}", self.next_id);
         self.next_id += 1;
         id
+    }
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
     }
     pub fn backend(&self) -> &B {
         &self.backend
@@ -83,7 +91,7 @@ impl<B: StudioBackend> ObsController<B> {
         if self
             .scenes
             .iter()
-            .any(|s| s.name == name || s.items.iter().any(|i| i.source.name == name))
+            .any(|s| s.name == name || items_ref(&s.items).any(|i| i.source.name == name))
         {
             return Err(Error::Invalid("duplicate scene/source name".into()));
         }
@@ -97,6 +105,7 @@ impl<B: StudioBackend> ObsController<B> {
             self.active_scene = Some(scene.id.clone());
         }
         self.scenes.push(scene.clone());
+        self.sync_new_scene(&scene);
         Ok(scene)
     }
     pub fn add_source(
@@ -106,6 +115,9 @@ impl<B: StudioBackend> ObsController<B> {
         kind: SourceKind,
         settings: Value,
     ) -> Result<SceneItem> {
+        if kind.obs_id() == "scene" {
+            return self.add_nested_scene(scene_id, settings["scene"].as_str().unwrap_or(name));
+        }
         validate_name(name)?;
         validate_name(kind.obs_id())?;
         validate_settings(&settings)?;
@@ -115,7 +127,7 @@ impl<B: StudioBackend> ObsController<B> {
         if self
             .scenes
             .iter()
-            .any(|s| s.name == name || s.items.iter().any(|i| i.source.name == name))
+            .any(|s| s.name == name || items_ref(&s.items).any(|i| i.source.name == name))
         {
             return Err(Error::Invalid("duplicate scene/source name".into()));
         }
@@ -127,6 +139,7 @@ impl<B: StudioBackend> ObsController<B> {
             .items
             .len() as i32;
         let item = SceneItem {
+            children: vec![],
             id: self.id("item"),
             source: SourceInfo {
                 id: self.id("source"),
@@ -148,13 +161,13 @@ impl<B: StudioBackend> ObsController<B> {
             .unwrap()
             .items
             .push(item.clone());
+        self.sync_new_source(scene_id, &item);
         Ok(item)
     }
     fn item_mut(&mut self, item_id: &str) -> Result<&mut SceneItem> {
         self.scenes
             .iter_mut()
-            .flat_map(|s| s.items.iter_mut())
-            .find(|i| i.id == item_id)
+            .find_map(|s| find_item_mut(&mut s.items, item_id))
             .ok_or_else(|| Error::NotFound(item_id.into()))
     }
     pub fn select_scene(&mut self, scene_id: &str) -> Result<()> {
@@ -163,6 +176,7 @@ impl<B: StudioBackend> ObsController<B> {
         }
         self.backend.select_scene(scene_id)?;
         self.active_scene = Some(scene_id.into());
+        self.sync_program(scene_id);
         Ok(())
     }
     pub fn update_filter(
@@ -186,14 +200,16 @@ impl<B: StudioBackend> ObsController<B> {
         if enabled {
             source.filters.push(filter);
         }
-        Ok(source.clone())
+        let result = source.clone();
+        self.sync_filters(source_id)?;
+        Ok(result)
     }
     fn source_mut(&mut self, source_id: &str) -> Result<&mut SourceInfo> {
         self.scenes
             .iter_mut()
-            .flat_map(|s| s.items.iter_mut())
-            .find(|i| i.source.id == source_id)
+            .find_map(|s| find_item_mut(&mut s.items, source_id))
             .map(|i| &mut i.source)
+            .or_else(|| self.features.detached_sources.get_mut(source_id))
             .ok_or_else(|| Error::NotFound(source_id.into()))
     }
     pub fn set_transform(&mut self, item_id: &str, transform: TransformSpec) -> Result<SceneItem> {
@@ -203,9 +219,10 @@ impl<B: StudioBackend> ObsController<B> {
         let scene = self
             .scenes
             .iter_mut()
-            .find(|s| s.items.iter().any(|i| i.id == item_id))
+            .find(|s| items_ref(&s.items).any(|i| i.id == item_id))
             .unwrap();
         apply_transform(&mut scene.items, item_id, transform)?;
+        self.sync_item_transform(item_id)?;
         Ok(self.item_mut(item_id)?.clone())
     }
     pub fn add_filter(&mut self, source_id: &str, filter: FilterSpec) -> Result<SourceInfo> {
@@ -222,6 +239,7 @@ impl<B: StudioBackend> ObsController<B> {
         }
         self.backend.add_filter(source_id, &filter)?;
         self.source_mut(source_id)?.filters.push(filter);
+        self.sync_filters(source_id)?;
         Ok(self.source_mut(source_id)?.clone())
     }
     pub fn set_audio_tracks(
@@ -233,6 +251,7 @@ impl<B: StudioBackend> ObsController<B> {
         self.source_mut(source_id)?;
         self.backend.set_audio_tracks(source_id, &config)?;
         self.source_mut(source_id)?.audio = config;
+        self.sync_audio(source_id)?;
         Ok(self.source_mut(source_id)?.clone())
     }
     pub fn set_track_name(&mut self, track: u8, name: &str) -> Result<()> {
@@ -246,6 +265,28 @@ impl<B: StudioBackend> ObsController<B> {
             return Err(Error::State(
                 "recording active or sidecar write pending".into(),
             ));
+        }
+        let mut config = config;
+        if self.features.encoder_configured {
+            config.encoder = match self.features.encoder.encoder_id.as_str() {
+                "jim_nvenc" => VideoEncoder::NvencH264,
+                "amd_amf_h264" => VideoEncoder::AmfH264,
+                "amd_amf_hevc" => VideoEncoder::AmfHevc,
+                _ => VideoEncoder::X264,
+            };
+            config.container = match self.features.encoder.container.as_str() {
+                "mp4" => RecordingContainer::Mp4,
+                "hybrid_mp4" => RecordingContainer::HybridMp4,
+                "mov" => RecordingContainer::Mov,
+                _ => RecordingContainer::Mkv,
+            };
+        }
+        if self.features.video_configured {
+            config.resolution = [
+                self.features.video.output_width,
+                self.features.video.output_height,
+            ];
+            config.fps = (self.features.video.fps_num / self.features.video.fps_den).max(1);
         }
         config.validate()?;
         if self.scenes.is_empty() {
@@ -332,13 +373,15 @@ impl<B: StudioBackend> ObsController<B> {
         status.manifest_path = Some(path);
         Ok(status.clone())
     }
-    pub fn export_scene_collection(&self) -> Value {
-        let mut sources: Vec<Value> = self.scenes.iter().flat_map(|s| s.items.iter().map(|i| json!({
+    fn generated_scene_collection(&self) -> Value {
+        let mut sources: Vec<Value> = self.scenes.iter().flat_map(|s| s.items.iter().filter(|i|i.source.kind.obs_id()!="scene").map(|i| json!({
             "name":i.source.name,"uuid":export_uuid(&i.source.id),"id":i.source.kind.obs_id(),"versioned_id":i.source.kind.obs_id(),
             "settings":i.source.settings,"mixers":tracks_to_mask(&i.source.audio.tracks).unwrap(),"volume":i.source.audio.linear_volume(),
             "muted":i.source.audio.muted,"sync":i.source.audio.sync_offset_ms * 1_000_000,
             "filters":i.source.filters.iter().map(|f| json!({"name":f.name,"id":f.kind.obs_id(),"versioned_id":f.kind.obs_id(),"settings":f.settings,"enabled":true})).collect::<Vec<_>>()
         }))).collect();
+        let mut names = std::collections::BTreeSet::new();
+        sources.retain(|s| names.insert(s["name"].as_str().unwrap_or("").to_owned()));
         for scene in &self.scenes {
             let mut items = scene.items.iter().collect::<Vec<_>>();
             items.sort_by_key(|i| i.transform.order);
@@ -364,10 +407,16 @@ fn apply_transform(
     item_id: &str,
     mut transform: TransformSpec,
 ) -> Result<()> {
-    let index = items
-        .iter()
-        .position(|i| i.id == item_id)
-        .ok_or_else(|| Error::NotFound(item_id.into()))?;
+    let index = if let Some(index) = items.iter().position(|i| i.id == item_id) {
+        index
+    } else {
+        for item in items.iter_mut() {
+            if items_ref(&item.children).any(|i| i.id == item_id) {
+                return apply_transform(&mut item.children, item_id, transform);
+            }
+        }
+        return Err(Error::NotFound(item_id.into()));
+    };
     let target = (transform.order as usize).min(items.len() - 1);
     transform.order = target as i32;
     let mut item = items.remove(index);
@@ -379,6 +428,9 @@ fn apply_transform(
     Ok(())
 }
 fn export_uuid(id: &str) -> String {
+    if let Ok(id) = uuid::Uuid::parse_str(id) {
+        return id.to_string();
+    }
     // Stable per controller ID, valid OBS UUID syntax; source/scene IDs have distinct prefixes.
     let n = id
         .rsplit('-')
@@ -386,4 +438,31 @@ fn export_uuid(id: &str) -> String {
         .and_then(|s| s.parse::<u128>().ok())
         .unwrap_or(0);
     uuid::Uuid::from_u128(n).to_string()
+}
+
+fn items_ref(items: &[SceneItem]) -> Box<dyn Iterator<Item = &SceneItem> + '_> {
+    Box::new(
+        items
+            .iter()
+            .flat_map(|i| std::iter::once(i).chain(items_ref(&i.children))),
+    )
+}
+fn find_item_mut<'a>(items: &'a mut [SceneItem], id: &str) -> Option<&'a mut SceneItem> {
+    for item in items {
+        if item.id == id || item.source.id == id {
+            return Some(item);
+        }
+        if let Some(found) = find_item_mut(&mut item.children, id) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn sources_mut(items: &mut [SceneItem]) -> Box<dyn Iterator<Item = &mut SourceInfo> + '_> {
+    Box::new(
+        items
+            .iter_mut()
+            .flat_map(|i| std::iter::once(&mut i.source).chain(sources_mut(&mut i.children))),
+    )
 }

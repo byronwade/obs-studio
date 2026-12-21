@@ -128,7 +128,7 @@ async function startRecording(){if(state.recording)return;await step('obs_start_
 async function stopRecording(){if(!state.recording)return;await step('obs_stop_recording','Take + studio manifest',{},()=>{state.recording=false;state.recorded=true;renderRecord();return{active:false,duration_ms:Math.round(state.recElapsed*1000),backend:'simulation',manifest:'field-diagnostic-14.studio.json'}})}
 async function buildGreenScreen(){switchScene(0);await step('obs_create_scene',current().name,{name:current().name},()=>({scene_id:current().id,reused:true}));const s=current().sources[0];await step('obs_add_source','Presenter camera',{scene_id:current().id,kind:'camera_dshow',name:s.name},()=>({source_id:s.id,reused:true}));await step('obs_add_filter','Clean green screen',{source_id:s.id,kind:'chroma_key',settings:{similarity:400,key_color_type:'green'}},()=>{s.visible=true;s.filters=[...new Set([...s.filters,'Chroma Key','RVM','LUT'])];renderDeck();return{enabled:true}});state.markers.push({label:'Green screen built',time:state.elapsed});renderMarkers();renderQC()}
 async function addDroid(){let s=current().sources.find(s=>s.kind==='droid_cam');if(!s)s=source('droid-'+state.scene,'DroidCam Overhead','droid_cam',[],true,[1390,700,450,286]);const item=s;await step('obs_add_source','DroidCam overhead',{scene_id:current().id,name:s.name,kind:'droid_cam'},()=>{if(!current().sources.includes(item))current().sources.push(item);return{source_id:item.id}});await step('obs_set_transform','Overhead picture-in-picture',{item_id:s.id,transform:{pos:[1390,700],scale:[.25,.25],visible:true}},()=>{item.visible=true;item.pos=[1390,700];item.box=[1390,700,450,286];state.pip=[1390,700];renderDeck();return{ok:true}})}
-async function submitPrompt(value){if(nativeInvoke)return nativePrompt(value);value=value.trim();if(!value)return;setPanel('right',true);setTab('assistant');message('user',value);return enqueueAction(async()=>{const lower=value.toLowerCase();
+async function submitPrompt(value){if(nativeInvoke)return nativePrompt(value);value=value.trim();if(!value)return;const feature=phase3Prompt(value);if(feature)return feature;setPanel('right',true);setTab('assistant');message('user',safePrompt(value));return enqueueAction(async()=>{const lower=value.toLowerCase();
  if(/logiccut|post.?production|send|render|editing|intake/.test(lower)){if(state.recording)await stopRecording();await step('logiccut_dispatch','LogicCut handoff',{command:state.recorded?'intake':'preview_qc',manifest:state.recorded?'field-diagnostic-14.studio.json':null,backend:'simulation'},()=>{state.qcRuns++;state.markers.push({label:state.recorded?'Sent to LogicCut':'QC · preview reviewed',time:state.elapsed,qc:!state.recorded});renderMarkers();renderQC();return{accepted:true,preview_only:!state.recorded}})}
  else if(/stop/.test(lower)&&/rec/.test(lower)){await stopRecording()}
  else if(/record|\brec\b/.test(lower)){await startRecording()}
@@ -175,6 +175,7 @@ function finishDrag(cancel=false){if(!drag)return;const d=drag;drag=null;if(canc
 canvas.addEventListener('pointerup',()=>finishDrag());canvas.addEventListener('pointercancel',()=>finishDrag(true));
 canvas.addEventListener('keydown',e=>{const s=current().sources.find(s=>s.id===state.selectedSource),offset={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];if(s&&offset){e.preventDefault();const scale=e.shiftKey?10:1;s.box[0]=Math.max(0,Math.min(1920-s.box[2],s.box[0]+offset[0]*scale));s.box[1]=Math.max(0,Math.min(1080-s.box[3],s.box[1]+offset[1]*scale));s.pos=s.box.slice(0,2);if(s.kind==='droid_cam')state.pip=[...s.pos];draw(state.elapsed);renderQC();if(nativeInvoke)enqueueAction(()=>step('obs_set_transform',s.name,{item_id:s.id,transform:{pos:[...s.pos]}},null))}});
 const commands=()=>[
+ ...featureCommands(),
  ...state.scenes.map((s,i)=>({label:'Switch to '+s.name,group:'Scenes',icon:'camera',hint:String(i+1),run:()=>switchScene(i)})),
  ...[['left','Scene deck'],['right','AI inspector'],['timeline','Timeline']].map(([key,label])=>({label:'Toggle '+label,group:'Workspace',icon:key==='timeline'?'timeline':'panel',run:()=>setPanel(key,!state[key+'Open'])})),
  {label:'Toggle dark / light theme',group:'Workspace',icon:'theme',run:()=>setTheme(state.theme!=='light')},
@@ -215,8 +216,8 @@ function nativeCard(card){
 function nativeSource(item,old){
  const t=item.transform,s=item.source,b=s.settings.studio_box||old?.box||[0,0,1920,1080];
  const box=[...t.pos,t.bounds[0]||b[2],t.bounds[1]||b[3]];
- return {...source(s.settings.studio_ui_id||s.id,s.settings.studio_label||s.name,s.kind,s.filters.map(f=>f.name),t.visible,box),
-  obsId:s.id,itemId:item.id,tracks:s.audio.tracks,volume_db:s.audio.volume_db,muted:s.audio.muted,
+ return {...source(s.settings.studio_ui_id||s.id,s.settings.studio_label||s.name,typeof s.kind==='object'?s.kind.custom:s.kind,s.filters.map(f=>f.name),t.visible,box),
+  obsId:s.id,obsName:s.name,itemId:item.id,tracks:s.audio.tracks,volume_db:s.audio.volume_db,muted:s.audio.muted,
   pos:[...t.pos],scale:[...t.scale]};
 }
 function applyNative(snapshot){
@@ -226,7 +227,7 @@ function applyNative(snapshot){
  state.recording=!!snapshot.recording?.active;state.recorded=!!snapshot.recording&&!state.recording;
  state.recElapsed=(snapshot.recording?.duration_ms||0)/1000;
  const pip=current().sources.find(s=>s.kind==='droid_cam');if(pip)state.pip=[...pip.pos];
- renderDeck();renderRecord();renderQC();draw(state.elapsed);
+ renderDeck();renderRecord();renderQC();draw(state.elapsed);renderFeatures();
 }
 async function refreshNative(){const snapshot=await nativeInvoke('studio_bootstrap');applyNative(snapshot);return snapshot}
 function backendSource(id){return state.scenes.flatMap(s=>s.sources).find(s=>s.id===id||s.obsId===id||s.itemId===id)}
@@ -243,7 +244,7 @@ async function nativeStep(tool,target,args){
  }else if(tool==='obs_set_audio_tracks'){
   const s=backendSource(args.source_id)||current().sources[0];result=await nativeInvoke('studio_set_audio_tracks',{source:s.obsId,tracks:args.config.tracks});
  }else if(tool==='obs_start_recording'){
-  result=await nativeInvoke('studio_start_recording',{encoder:args.config.encoder,container:args.config.container,tracks:args.config.audio_tracks});
+  result=await nativeInvoke('studio_start_recording',{tracks:args.config.audio_tracks});
  }else if(tool==='obs_stop_recording'){result=await nativeInvoke('studio_stop_recording',{autoHandoff:false});
  }else if(tool==='logiccut_dispatch'){result=await nativeInvoke('studio_handoff_to_logiccut',{command:args.command==='preview_qc'?'intake':args.command,payload:{}});
  }else if(tool==='obs_add_source'){
@@ -253,14 +254,14 @@ async function nativeStep(tool,target,args){
  await refreshNative();return result;
 }
 function nativePrompt(value){
- value=value.trim();if(!value)return;setPanel('right',true);setTab('assistant');message('user',value);
+ value=value.trim();if(!value)return;setPanel('right',true);setTab('assistant');message('user',safePrompt(value));
  return enqueueAction(async()=>{await nativeReady;const result=await nativeInvoke('studio_run_ai_prompt',{prompt:value});
   result.tool_calls.forEach(nativeCard);applyNative(result.state);message('assistant',result.assistant_reply);
  });
 }
 async function pollNative(){
  if(nativeClosed)return;
- try{if(!document.hidden){const frame=await nativeInvoke('studio_live_preview_frame');state.liveFrame=frame;
+ try{if(!document.hidden){const frame=await nativeInvoke('studio_live_preview_frame');state.liveFrame=frame;if(frame.studio&&state.runtime){state.runtime.studio=frame.studio;renderFeatures()}if(frame.scene!==current().name&&!state.busy&&!drag){const index=state.scenes.findIndex(s=>s.name===frame.scene);if(index>=0){state.scene=index;renderDeck()}}
   if(frame.scene===current().name&&!state.busy&&!drag){const prior=current().sources;current().sources=[...frame.layers].sort((a,b)=>(a.source.settings.studio_index??999)-(b.source.settings.studio_index??999)).map(item=>nativeSource(item,prior.find(s=>s.obsId===item.source.id)));state.recording=!!frame.recording?.active;state.recElapsed=(frame.recording?.duration_ms||0)/1000;renderRecord();draw(state.elapsed)}
   if(state.runtime)state.runtime.handoffs=frame.handoffs;
  }}catch(error){$('aiNote').textContent='Preview unavailable: '+String(error)}
@@ -271,6 +272,7 @@ function startNative(){
  nativeReady=(async()=>{
   if(window.__TAURI__?.event?.listen)nativeUnlisten=await window.__TAURI__.event.listen('studio-tool',event=>nativeCard(event.payload));
   const snapshot=await refreshNative();
+  await loadFeatureInventory();
   const badge=document.createElement('span');badge.id='runtimeBadge';badge.className='muted';badge.style.cssText='font-size:9px;white-space:nowrap';
   badge.textContent='OBS '+(snapshot.obs_dll_version||'unavailable')+(snapshot.obs_mode==='native'?'':' (mock)')+' · LogicCut'+(snapshot.logiccut_available?'':' unavailable');badge.title=snapshot.fallback_reason||'Native OBS';
   document.querySelector('.titlebar').insertBefore(badge,document.querySelector('.search-trigger'));
@@ -281,6 +283,9 @@ function startNative(){
  window.addEventListener('pagehide',()=>{nativeClosed=true;clearTimeout(nativeTimer);nativeUnlisten?.()},{once:true});
 }
 
+</script>
+<script src="phase3.js"></script>
+<script>
 const demo=new URLSearchParams(location.search).get('demo');if(demo==='light')setTheme(true);if(demo==='panels'){for(const key of['left','right','timeline'])setPanel(key,true);message('user','Set up a green screen scene with isolated audio.');appendStep('obs_create_scene','Main Cam + Green Screen',{name:current().name},{scene_id:'scene-1',backend:'simulation'},12);appendStep('obs_add_source','Presenter + overhead',{kind:'camera_dshow'},{sources:7,backend:'simulation'},38);appendStep('obs_add_filter','Clean edges',{kind:'chroma_key'},{enabled:true,backend:'simulation'},24);appendStep('obs_set_audio_tracks','Shure MV7+',{tracks:[1,2,3]},{mask:7,backend:'simulation'},8);message('assistant','Scene ready. The camera is keyed, the overhead is in place, and your first three tracks are isolated.');state.markers.push({label:'QC · check title safe',time:22,qc:true},{label:'J / L transition',time:38});renderMarkers()}if(demo==='cmdk')openPalette('scene');
 startNative();
 window.studio={getState:()=>JSON.parse(JSON.stringify(state)),submit:submitPrompt,whenIdle:()=>queue,openPalette,setPanel};requestAnimationFrame(frame);

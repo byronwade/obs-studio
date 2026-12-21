@@ -60,6 +60,12 @@ pub fn handle_ipc(state: &StudioState, command: &str, args: Value) -> StudioResu
             .run_ai_prompt(required(&args, "prompt")?)
             .map(|v| json!(v)),
         "studio_live_preview_frame" => state.live_preview_frame(),
+        _ if obs_bridge::feature_tools()
+            .iter()
+            .any(|t| t["name"] == command.replacen("studio_", "obs_", 1)) =>
+        {
+            state.feature(command.replacen("studio_", "obs_", 1), args)
+        }
         _ => Err(format!("Unknown IPC command: {command}")),
     }
 }

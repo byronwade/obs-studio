@@ -6,6 +6,7 @@ license.workspace = true
 build = "build.rs"
 
 [dependencies]
+serde.workspace = true
 libloading.workspace = true
 thiserror.workspace = true
 

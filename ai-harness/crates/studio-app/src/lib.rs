@@ -105,6 +105,15 @@ macro_rules! forward {($name:ident($($arg:ident:$ty:ty),*)->$ret:ty)=>{
  fn $name(&mut self,$($arg:$ty),*)->$ret{match self{Self::Mock(b)=>b.$name($($arg),*),Self::Native(b)=>b.$name($($arg),*)}}
 }}
 impl StudioBackend for Backend {
+    forward!(feature(op:&str,args:&Value)->obs_bridge::Result<Value>);
+    forward!(pending_hotkeys()->Vec<String>);
+    fn capabilities(&self) -> Value {
+        match self {
+            Self::Mock(b) => b.capabilities(),
+            Self::Native(b) => b.capabilities(),
+        }
+    }
+
     fn source_peak_db(&self, source_id: &str) -> Option<f32> {
         match self {
             Self::Mock(b) => b.source_peak_db(source_id),
@@ -154,6 +163,7 @@ pub struct StudioBootstrap {
     pub audio_tracks: Value,
     pub recording: Option<RecordingStatus>,
     pub handoffs: Value,
+    pub studio: Value,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PromptResult {
@@ -204,16 +214,21 @@ impl Inner {
         let scenes = self.server.controller.list_scenes();
         StudioBootstrap {
             runtime: self.runtime.clone(),
-            active_scene: scenes[self.active].name.clone(),
+            active_scene: scenes
+                .get(self.active)
+                .map(|s| s.name.clone())
+                .unwrap_or_default(),
             active_scene_index: self.active,
-            sources: scenes[self.active]
-                .items
-                .iter()
+            sources: scenes
+                .get(self.active)
+                .into_iter()
+                .flat_map(|s| &s.items)
                 .map(|i| i.source.clone())
                 .collect(),
             scenes,
             audio_tracks: json!([{"track":1,"name":"Shure MV7+"},{"track":2,"name":"Desktop"},{"track":3,"name":"Full Mix"},{"track":4,"name":"Spare"},{"track":5,"name":"Spare"},{"track":6,"name":"Spare"}]),
             recording: self.server.controller.recording_status(),
+            studio: json!({"status":self.server.controller.feature_status(),"audio_sources":self.server.controller.list_audio_sources(),"transitions":self.server.controller.list_transitions(),"profiles":self.server.controller.list_profiles(),"capabilities":self.server.controller.list_capabilities()}),
             handoffs: self.jobs.lock().map(|v| v.clone()).unwrap_or(json!({})),
         }
     }
@@ -242,7 +257,7 @@ impl Inner {
                 target: target.into(),
                 status: "running".into(),
                 duration_ms: 0,
-                input: input.clone(),
+                input: redact(input.clone()),
                 output: Value::Null,
             });
         }
@@ -257,7 +272,7 @@ impl Inner {
             target: target.into(),
             status: if failed { "failed" } else { "complete" }.into(),
             duration_ms: start.elapsed().as_millis() as u64,
-            input,
+            input: redact(input),
             output: if response.get("error").is_some() {
                 response["error"].clone()
             } else {
@@ -321,19 +336,27 @@ impl Inner {
         )
     }
     fn recording_config(
+        &self,
         output: Option<String>,
         encoder: Option<String>,
         container: Option<String>,
         tracks: Option<Vec<u8>>,
     ) -> StudioResult<RecordingConfig> {
-        let container = container.unwrap_or_else(|| "hybrid_mp4".into());
-        let ext = if container == "mkv" { "mkv" } else { "mp4" };
+        let (video, defaults) = self.server.controller.recording_defaults();
+        let container = container.unwrap_or_else(|| defaults.container.clone());
+        let ext = if container == "mkv" {
+            "mkv"
+        } else if container == "mov" {
+            "mov"
+        } else {
+            "mp4"
+        };
         let path = output.map(PathBuf::from).unwrap_or_else(|| {
             std::env::temp_dir()
                 .join("logiccut-studio-recordings")
                 .join(format!("take-{}.{}", uuid::Uuid::new_v4(), ext))
         });
-        let config:RecordingConfig=serde_json::from_value(json!({"output_path":path,"encoder":encoder.unwrap_or_else(||"x264".into()),"container":container,"audio_tracks":tracks.unwrap_or_else(||(1..=6).collect()),"fps":30,"resolution":[1920,1080]})).map_err(|e|e.to_string())?;
+        let config:RecordingConfig=serde_json::from_value(json!({"output_path":path,"encoder":encoder.unwrap_or_else(||match defaults.encoder_id.as_str(){"jim_nvenc"=>"nvenc_h264","amd_amf_h264"=>"amf_h264","amd_amf_hevc"=>"amf_hevc",_=>"x264"}.into()),"container":container,"audio_tracks":tracks.unwrap_or_else(||(1..=6).collect()),"fps":(video.fps_num/video.fps_den).max(1),"resolution":[video.output_width,video.output_height]})).map_err(|e|e.to_string())?;
         config.validate().map_err(|e| e.to_string())?;
         if let Some(parent) = config.output_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -359,7 +382,7 @@ impl Inner {
             json!({"track":track,"db":peaks.iter().copied().fold(-96.0f32,f32::max),"available":!peaks.is_empty(),"measurement":"maximum_routed_source_peak_dbfs"})
         }).collect::<Vec<_>>();
         json!({"timestamp_ms":Utc::now().timestamp_millis(),"scene":s.active_scene,"width":1920,"height":1080,"fps":30,"obs_mode":s.runtime.obs_mode,"recording":s.recording,
-  "audio_levels_db":levels,"layers":s.scenes[self.active].items,"handoffs":s.handoffs,"telemetry_note":"Live controller layers and measured routed source peaks; unavailable or stale audio samples are explicitly flagged"})
+  "studio":s.studio,"audio_levels_db":levels,"layers":s.scenes[self.active].items,"handoffs":s.handoffs,"telemetry_note":"Live controller layers and measured routed source peaks; unavailable or stale audio samples are explicitly flagged"})
     }
 }
 pub fn source_kind(kind: &str) -> StudioResult<SourceKind> {
@@ -541,6 +564,24 @@ impl StudioState {
                 };
                 let _ = ready_tx.send(Ok(()));
                 for job in rx {
+                    let pending = inner.server.controller.backend_mut().pending_hotkeys();
+                    for action in pending {
+                        let _ =
+                            inner.call("obs_trigger_hotkey", "Keyboard", json!({"action":action}));
+                        if let Some(name) =
+                            inner.server.controller.list_transitions()["program"].as_str()
+                        {
+                            if let Some(index) = inner
+                                .server
+                                .controller
+                                .list_scenes()
+                                .iter()
+                                .position(|s| s.name == name)
+                            {
+                                inner.active = index;
+                            }
+                        }
+                    }
                     job(&mut inner)
                 }
             })
@@ -660,6 +701,19 @@ impl StudioState {
             )
         })
     }
+    pub fn feature(&self, name: String, args: Value) -> StudioResult<Value> {
+        self.execute(move |i| {
+            let result = i.call(&name, "Studio", args)?;
+            let scenes = i.server.controller.list_scenes();
+            let program = i.server.controller.list_transitions()["program"]
+                .as_str()
+                .map(str::to_owned);
+            i.active = program
+                .and_then(|name| scenes.iter().position(|s| s.name == name))
+                .unwrap_or(0);
+            Ok(result)
+        })
+    }
     pub fn export_scene_collection(&self) -> StudioResult<Value> {
         self.execute(|i| i.call("obs_export_scene_collection", "Studio", json!({})))
     }
@@ -671,7 +725,7 @@ impl StudioState {
         tracks: Option<Vec<u8>>,
     ) -> StudioResult<Value> {
         self.execute(move |i| {
-            let config = Inner::recording_config(output_path, encoder, container, tracks)?;
+            let config = i.recording_config(output_path, encoder, container, tracks)?;
             i.call("obs_start_recording", "Take", json!({"config":config}))
         })
     }
@@ -691,7 +745,10 @@ impl StudioState {
         self.execute(move |i| i.prompt(prompt))
     }
 }
+mod feature_commands;
+pub use feature_commands::*;
 mod commands;
+mod feature_prompts;
 mod prompts;
 pub use commands::*;
 

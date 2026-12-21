@@ -28,7 +28,7 @@ fn main() {
     );
     // LLVM's Windows intrin.h omits this MSVC helper used only by an OBS inline
     // utility. Declare its actual signature for parsing; no inline code is linked.
-    write_changed(out.join("wrapper.h"), "#include <stdint.h>\n#ifdef _MSC_VER\nunsigned __int64 _udiv128(unsigned __int64, unsigned __int64, unsigned __int64, unsigned __int64*);\n#endif\n#include <obs.h>\n");
+    write_changed(out.join("wrapper.h"), "#include <stdint.h>\n#ifdef _MSC_VER\nunsigned __int64 _udiv128(unsigned __int64, unsigned __int64, unsigned __int64, unsigned __int64*);\n#endif\n#include <obs.h>\n#include <util/platform.h>\n#include <media-io/media-remux.h>\n");
     println!(
         "cargo:rerun-if-changed={}",
         include.join("obsconfig.h.in").display()
@@ -41,6 +41,9 @@ fn main() {
         .allowlist_type("(obs_.*|gs_.*|video_.*|audio_.*|vec[234]|speaker_layout)")
         .allowlist_var("(OBS_.*|MAX_AUDIO_MIXES|VIDEO_.*|SPEAKERS_.*)")
         .allowlist_function("obs_.*")
+        .allowlist_function(
+            "(proc_handler_call|calldata_.*|bfree|os_cpu_usage_info_.*|os_get_proc_resident_size|media_remux_.*)",
+        )
         .allowlist_function("base_(get|set)_log_handler")
         .prepend_enum_name(false)
         .layout_tests(true)

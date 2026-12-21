@@ -9,6 +9,17 @@ use std::{
     time::{Duration, Instant},
 };
 
+macro_rules! optional {
+    ($lib:expr, $symbol:ident) => {
+        $lib.optional.$symbol.ok_or_else(|| {
+            Error::Native(concat!(stringify!($symbol), " is unavailable in this runtime").into())
+        })?
+    };
+}
+#[path = "native_features.rs"]
+mod native_features;
+use native_features::NativeFeatures;
+
 fn c(text: &str) -> Result<CString> {
     CString::new(text).map_err(|_| Error::Invalid("interior NUL in OBS argument".into()))
 }
@@ -147,6 +158,7 @@ pub struct LibObsBackend {
     items: BTreeMap<String, *mut ffi::obs_sceneitem_t>,
     meters: BTreeMap<String, SourceMeter>,
     output: Option<Output>,
+    features: NativeFeatures,
     video: ([u32; 2], u32),
     _session: ffi::ObsSession,
 }
@@ -163,6 +175,7 @@ impl LibObsBackend {
             items: BTreeMap::new(),
             meters: BTreeMap::new(),
             output: None,
+            features: NativeFeatures::default(),
             video: ([1920, 1080], 30),
             _session: session,
         };
@@ -185,61 +198,15 @@ impl LibObsBackend {
         Self::new(ffi::ObsRuntimePaths::discover()?)
     }
     fn configure_modules(&mut self) -> Result<()> {
-        let paths = [
-            (
-                self.paths.core.join("%module%"),
-                self.paths.core.join("%module%/data"),
-            ),
-            (
-                self.paths.legacy_plugins.clone(),
-                self.paths.data.join("obs-plugins/%module%"),
-            ),
-            (
-                self.paths.droidcam_dll.parent().unwrap().to_path_buf(),
-                self.paths.droidcam_data.clone(),
-            ),
-        ];
-        for (bin, data) in paths {
-            let bin = path_c(&bin)?;
-            let data = path_c(&data)?;
+        // Discover every installed package. Frontend-only plugins may fail in a
+        // standalone host; preserve and expose those failures instead of hiding them.
+        for plugin in self.paths.plugins.clone() {
+            let bin = path_c(plugin.dll_path.parent().unwrap())?;
+            let data = path_c(&plugin.data_path)?;
             unsafe {
                 (self.lib.obs_add_module_path)(bin.as_ptr(), data.as_ptr());
             }
-        }
-        // Load host-independent studio modules explicitly; Qt frontend/UI plugins need an OBS frontend.
-        for name in [
-            "image-source",
-            "win-dshow",
-            "win-capture",
-            "win-wasapi",
-            "obs-browser",
-            "obs-ffmpeg",
-            "obs-outputs",
-            "obs-filters",
-            "obs-text",
-            "obs-x264",
-            "obs-nvenc",
-            "enc-amf",
-            "coreaudio-encoder",
-        ] {
-            let core = self.paths.core.join(name).join(format!("{name}.dll"));
-            let (dll, data) = if core.is_file() {
-                (core, self.paths.core.join(name).join("data"))
-            } else {
-                (
-                    self.paths.legacy_plugins.join(format!("{name}.dll")),
-                    self.paths.data.join("obs-plugins").join(name),
-                )
-            };
-            if dll.is_file() {
-                self.load_module(&dll, &data)?;
-            }
-        }
-        if self.paths.droidcam_dll.is_file() {
-            self.load_module(
-                &self.paths.droidcam_dll.clone(),
-                &self.paths.droidcam_data.clone(),
-            )?;
+            self.load_module(&plugin.dll_path, &plugin.data_path)?;
         }
         unsafe {
             (self.lib.obs_post_load_modules)();
@@ -301,6 +268,20 @@ impl LibObsBackend {
     }
 }
 impl StudioBackend for LibObsBackend {
+    fn feature(&mut self, op: &str, args: &Value) -> Result<Value> {
+        self.feature_operation(op, args)
+    }
+    fn capabilities(&self) -> Value {
+        self.native_capabilities()
+    }
+    fn pending_hotkeys(&mut self) -> Vec<String> {
+        self.features
+            .hotkey_queue
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default()
+    }
+
     fn source_peak_db(&self, source_id: &str) -> Option<f32> {
         self.meters.get(source_id)?.peak()
     }
@@ -310,8 +291,15 @@ impl StudioBackend for LibObsBackend {
             .get(scene_id)
             .ok_or_else(|| Error::NotFound(scene_id.into()))?;
         unsafe {
-            (self.lib.obs_set_output_source)(0, (self.lib.obs_scene_get_source)(scene));
+            let source = (self.lib.obs_scene_get_source)(scene);
+            if !self.features.transition.is_null() {
+                (optional!(self.lib, obs_transition_set))(self.features.transition, source);
+                (self.lib.obs_set_output_source)(0, self.features.transition);
+            } else {
+                (self.lib.obs_set_output_source)(0, source);
+            }
         }
+        self.features.program = Some(scene_id.into());
         Ok(())
     }
     fn update_filter(&mut self, source_id: &str, filter: &FilterSpec, enabled: bool) -> Result<()> {
@@ -324,11 +312,11 @@ impl StudioBackend for LibObsBackend {
         if enabled {
             let data = Data::new(&self.lib, &filter.settings)?;
             unsafe {
-                (self.lib.obs_source_update)(raw, data.raw);
+                (optional!(self.lib, obs_source_update))(raw, data.raw);
             }
         } else {
             unsafe {
-                (self.lib.obs_source_filter_remove)(source, raw);
+                (optional!(self.lib, obs_source_filter_remove))(source, raw);
             }
         }
         unsafe {
@@ -364,8 +352,18 @@ impl StudioBackend for LibObsBackend {
         let id = c(item.source.kind.obs_id())?;
         let name = c(&item.source.name)?;
         let data = Data::new(&self.lib, &item.source.settings)?;
-        let source = unsafe {
-            (self.lib.obs_source_create)(id.as_ptr(), name.as_ptr(), data.raw, ptr::null_mut())
+        let source = if item.source.kind.obs_id() == "scene" {
+            let scene = *self
+                .scenes
+                .get(&item.source.id)
+                .ok_or_else(|| Error::NotFound(item.source.id.clone()))?;
+            unsafe {
+                (optional!(self.lib, obs_source_get_ref))((self.lib.obs_scene_get_source)(scene))
+            }
+        } else {
+            unsafe {
+                (self.lib.obs_source_create)(id.as_ptr(), name.as_ptr(), data.raw, ptr::null_mut())
+            }
         };
         if source.is_null() {
             return Err(Error::Native(format!(
@@ -381,7 +379,11 @@ impl StudioBackend for LibObsBackend {
             }
             return Err(Error::Native("scene add failed".into()));
         }
-        self.sources.insert(item.source.id.clone(), source);
+        if let Some(previous) = self.sources.insert(item.source.id.clone(), source) {
+            unsafe {
+                (self.lib.obs_source_release)(previous);
+            }
+        }
         if let Some(meter) = SourceMeter::new(self.lib.clone(), source) {
             self.meters.insert(item.source.id.clone(), meter);
         }
@@ -413,7 +415,7 @@ impl StudioBackend for LibObsBackend {
                 t.bounds_type.obs_value() as ffi::obs_bounds_type,
             );
             (self.lib.obs_sceneitem_set_visible)(raw, t.visible);
-            (self.lib.obs_sceneitem_set_order_position)(raw, t.order);
+            (optional!(self.lib, obs_sceneitem_set_order_position))(raw, t.order);
         }
         Ok(())
     }
@@ -443,7 +445,7 @@ impl StudioBackend for LibObsBackend {
             (self.lib.obs_source_set_audio_mixers)(source, tracks_to_mask(&a.tracks)?);
             (self.lib.obs_source_set_volume)(source, a.linear_volume());
             (self.lib.obs_source_set_muted)(source, a.muted);
-            (self.lib.obs_source_set_sync_offset)(source, a.sync_offset_ms * 1_000_000);
+            (optional!(self.lib, obs_source_set_sync_offset))(source, a.sync_offset_ms * 1_000_000);
         }
         Ok(())
     }
@@ -452,7 +454,7 @@ impl StudioBackend for LibObsBackend {
         if self.output.is_some() {
             return Err(Error::State("recording already active".into()));
         }
-        if self.video != (config.resolution, config.fps) {
+        if !self.features.video_configured && self.video != (config.resolution, config.fps) {
             self.reset_video(config.resolution, config.fps)?;
         }
         std::fs::create_dir_all(config.output_path.parent().unwrap())?;
@@ -462,7 +464,9 @@ impl StudioBackend for LibObsBackend {
         )?;
         let output_id = c(match config.container {
             RecordingContainer::HybridMp4 => "mp4_output",
-            RecordingContainer::Mkv => "ffmpeg_muxer",
+            RecordingContainer::Mkv | RecordingContainer::Mp4 | RecordingContainer::Mov => {
+                "ffmpeg_muxer"
+            }
         })?;
         let name = c("LogicCut Recording")?;
         let raw = unsafe {
@@ -481,10 +485,14 @@ impl StudioBackend for LibObsBackend {
             raw,
             encoders: vec![],
         };
-        let encoder_id = c(config.encoder.obs_id())?;
+        let encoder_id = c(&if self.features.encoder_configured {
+            self.resolve_encoder(&self.features.encoder.encoder_id)?
+        } else {
+            config.encoder.obs_id().into()
+        })?;
         let encoder_settings = Data::new(
             &self.lib,
-            &serde_json::json!({"rate_control":"CBR","bitrate":12000,"keyint_sec":2,"preset":"veryfast"}),
+            &serde_json::json!({"rate_control":if self.features.encoder.encoder_id=="obs_x264"&&self.features.encoder.rate_control=="CQP"{"CRF"}else{&self.features.encoder.rate_control},"bitrate":self.features.encoder.bitrate_kbps,"cqp":self.features.encoder.cqp,"cq":self.features.encoder.cqp,"crf":self.features.encoder.cqp,"keyint_sec":2,"preset":self.features.encoder.preset}),
         )?;
         unsafe {
             let video = (self.lib.obs_video_encoder_create)(
@@ -524,10 +532,18 @@ impl StudioBackend for LibObsBackend {
                 return Err(Error::Native(self.output_error(raw)));
             }
         }
+        self.features.recording_path = Some(config.output_path.clone());
         self.output = Some(output);
         Ok(())
     }
     fn stop_recording(&mut self) -> Result<()> {
+        if self.output.is_none() && self.features.encoder.auto_remux {
+            if let Some(path) = self.features.recording_path.clone() {
+                self.remux_recording(&path)?;
+                self.features.recording_path = None;
+                return Ok(());
+            }
+        }
         let output = self
             .output
             .as_ref()
@@ -546,11 +562,23 @@ impl StudioBackend for LibObsBackend {
             std::thread::sleep(Duration::from_millis(20));
         }
         self.output.take();
+        if self.features.encoder.auto_remux {
+            if let Some(path) = self
+                .features
+                .recording_path
+                .clone()
+                .filter(|p| p.extension().is_some_and(|e| e == "mkv" || e == "mov"))
+            {
+                self.remux_recording(&path)?;
+            }
+        }
+        self.features.recording_path = None;
         Ok(())
     }
 }
 impl Drop for LibObsBackend {
     fn drop(&mut self) {
+        self.drop_features();
         if self.output.is_some() && self.stop_recording().is_err() {
             if let Some(output) = self.output.as_ref() {
                 unsafe {

@@ -1,4 +1,4 @@
-"""Offline acceptance verification for the zen studio. Screenshots use C: temp only."""
+"""Offline acceptance verification for the zen studio and Phase 3 drawers."""
 import argparse
 from datetime import datetime, timezone
 import json
@@ -30,23 +30,26 @@ def launch_browser(chromium, attempts):
 
 def verify():
     args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("--output", type=Path, help="A new directory beneath C: system temp")
+    args.add_argument("--output", type=Path, help="A new directory beneath C: system temp or ai-harness/target")
     options = args.parse_args()
     temp = Path(tempfile.gettempdir()).resolve()
     assert temp.drive.lower() == "c:", temp
-    assert shutil.disk_usage("C:/").free > 40 * 2**30, "C: must retain 40 GiB free"
+    reserve_bytes, artifact_budget = 8 * 2**30, 128 * 2**20
+    free_before = shutil.disk_usage("C:/").free
+    assert free_before > reserve_bytes + artifact_budget, "C: must retain an 8 GiB reserve plus the bounded 128 MiB artifact budget"
     parser = html5lib.HTMLParser(strict=False)
     parser.parse(PROTOTYPE.read_text(encoding="utf-8"))
     assert not parser.errors, parser.errors
-    output = options.output.resolve() if options.output else Path(tempfile.mkdtemp(prefix="logiccut-zen-ui-"))
-    assert output != temp and output.is_relative_to(temp), output
-    if options.output:
-        output.mkdir(exist_ok=False)
+    output = options.output.resolve() if options.output else ROOT / "target" / "ui-verification" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+    assert output != temp and (output.is_relative_to(temp) or output.is_relative_to((ROOT / "target").resolve())), output
+    output.mkdir(parents=True, exist_ok=False)
     errors, network, checks, geometry, screenshots, browser_attempts, occlusion = [], [], [], [], [], [], []
     report = {"verified_utc": datetime.now(timezone.utc).isoformat(), "html_errors": parser.errors,
               "browser_errors": errors, "external_requests": network, "checks": checks,
               "geometry": geometry, "screenshots": screenshots, "artifacts": str(output),
-              "browser_attempts": browser_attempts, "panel_occlusion": occlusion}
+              "browser_attempts": browser_attempts, "panel_occlusion": occlusion,
+              "disk": {"free_before_bytes": free_before, "reserve_bytes": reserve_bytes,
+                       "artifact_budget_bytes": artifact_budget}}
     print("UI artifacts: " + str(output), flush=True)
     with sync_playwright() as p:
         try:
@@ -81,8 +84,19 @@ def verify():
             settle()
 
         def settle():
-            # Bound wait to the declared 320ms panel spring and ResizeObserver update.
-            page.wait_for_timeout(420)
+            # Wait for actual CSS transitions and ResizeObserver delivery. A fixed
+            # wall-clock delay can sample halfway through a spring under CPU load.
+            page.evaluate("""async () => {
+                const roots=['app','workspace','deck','inspector'].map(id=>document.getElementById(id));
+                roots.forEach(e=>e.getBoundingClientRect());
+                await new Promise(r=>requestAnimationFrame(r));
+                const transitions=roots.flatMap(e=>e.getAnimations()).filter(a=>a instanceof CSSTransition);
+                await Promise.race([
+                    Promise.all(transitions.map(a=>a.finished.catch(()=>{}))),
+                    new Promise((_,reject)=>setTimeout(()=>reject(Error('Panel transition did not settle')),3000))
+                ]);
+                await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+            }""")
 
         def panel_visibility(label, record=True):
             # Bounds alone pass when an overflowing canvas is painted over a panel.
@@ -449,6 +463,105 @@ def verify():
             assert page.locator("#attachmentName").is_visible()
             checks.append("Local attach affordance stores reference metadata without upload")
 
+            # Phase 3: drawer controls exercise outputs, preview/program, profiles,
+            # encoders, monitoring, plugins and diagnostics without exposing secrets.
+            load()
+            for query in ["Open Plugins and DroidCam OBS", "Open Streaming settings", "Open Encoders and Profiles", "Open Audio Monitoring", "Open Hotkeys and scene collection import"]:
+                command(query)
+                assert page.locator(".command-option").count() == 1, query
+                page.keyboard.press("Enter")
+                assert state("leftOpen")
+            page.evaluate("() => openStudioDrawer('pluginsDrawer')")
+            page.locator("#refreshPlugins").click()
+            wait_idle()
+            assert "droidcam-obs" in page.locator("#pluginList").inner_text()
+            page.locator("#droidIp").fill("192.168.1.20")
+            page.locator("#droidAudio").check()
+            page.locator("#droidForm button").click()
+            wait_idle()
+            assert state("features.droidcam.wifi_ip") == "192.168.1.20"
+            page.evaluate("() => openStudioDrawer('studioModeDrawer')")
+            page.locator("#studioMode").check()
+            wait_idle()
+            page.locator("#previewScene").select_option("Intro Slate")
+            wait_idle()
+            assert state("scene") == 0 and state("features.preview") == "Intro Slate"
+            page.locator("#transitionKind").select_option("swipe_transition")
+            wait_idle()
+            page.locator("#takePreview").click()
+            wait_idle()
+            assert state("scene") == 3 and state("features.preview") == "Main Cam + Green Screen"
+            page.evaluate("() => openStudioDrawer('outputsDrawer')")
+            page.locator("#streamServer").fill("rtmps://example.invalid/live")
+            page.locator("#streamKey").fill("BROWSER-SECRET-DO-NOT-EMIT")
+            page.locator("#streamForm button").click()
+            wait_idle()
+            assert page.locator("#streamKey").input_value() == ""
+            assert state("features.streamConfig.stream_key") == "***"
+            assert "BROWSER-SECRET" not in page.evaluate("JSON.stringify(studio.getState())")
+            assert "BROWSER-SECRET" not in page.locator("body").inner_text()
+            for button, key in [("streamToggle", "streaming"), ("virtualToggle", "virtualCam")]:
+                page.locator("#" + button).click()
+                wait_idle()
+                assert state("features." + key)
+                page.locator("#" + button).click()
+                wait_idle()
+                assert not state("features." + key)
+            page.locator("#replayForm button").click()
+            wait_idle()
+            page.locator("#replayToggle").click()
+            wait_idle()
+            assert state("features.replay")
+            page.locator("#saveReplay").click()
+            wait_idle()
+            assert state("steps.at(-1).result.saved") is False
+            page.locator("#replayToggle").click()
+            wait_idle()
+            page.evaluate("() => openStudioDrawer('encodingDrawer')")
+            page.locator("#applyProfile").click()
+            wait_idle()
+            page.locator("#encoderId").select_option("amd_amf_hevc")
+            page.locator("#container").select_option("mov")
+            page.locator("#encoderForm button").click()
+            wait_idle()
+            assert state("features.encoder.encoder_id") == "amd_amf_hevc"
+            assert state("features.encoder.container") == "mov"
+            page.locator("#videoFps").select_option("30000/1001")
+            page.locator("#videoForm button").click()
+            wait_idle()
+            assert state("features.video.fps_den") == 1001
+            page.evaluate("() => openStudioDrawer('monitoringDrawer')")
+            page.locator("#monitorMode").select_option("monitor_only")
+            page.locator("#audioSync").fill("125")
+            page.locator("#applyMonitoring").click()
+            wait_idle()
+            assert state("features.monitoring.monitoring") == "monitor_only"
+            assert state("features.monitoring.sync_offset_ms") == 125
+            page.evaluate("() => openStudioDrawer('diagnosticsDrawer')")
+            page.locator("#bindHotkey").click()
+            wait_idle()
+            before = state("features.studioMode")
+            page.locator("#triggerHotkey").click()
+            wait_idle()
+            assert state("features.studioMode") != before
+            page.locator("#getStats").click()
+            wait_idle()
+            assert "dropped_frames" in page.locator("#statsOutput").inner_text()
+            page.locator("#importCollection").fill(json.dumps({"sources":[], "unknown":{"keep":True}}))
+            page.locator("#importForm button").click()
+            wait_idle()
+            assert state("features.imported.unknown.keep")
+            parser.parseFragment(page.locator("#studioControls").inner_html())
+            assert not parser.errors, parser.errors
+            assert state("steps.every(s=>s.status==='complete')")
+            for width, height in SIZES:
+                page.set_viewport_size({"width":width,"height":height})
+                for drawer in ["pluginsDrawer","studioModeDrawer","outputsDrawer","encodingDrawer","monitoringDrawer","diagnosticsDrawer"]:
+                    page.evaluate("id => {document.querySelectorAll('#studioControls>details').forEach(d=>d.open=false);openStudioDrawer(id)}", drawer)
+                    settle()
+                    layout(f"{width}x{height}/phase3-{drawer}")
+            checks.append("Phase 3: all six drawers and command palette; plugin/DroidCam form; independent preview/program and transition; stream key redaction; stream/virtual/replay state; encoders/profiles/fractional video; audio monitoring; hotkeys/stats/import; 18 drawer layout and occlusion checks")
+
             page.set_viewport_size({"width": 390, "height": 844})
             load()
             layout("390x844/zen")
@@ -462,7 +575,11 @@ def verify():
             checks.append("390px zen fits; reduced motion removes animations/transitions and retains tool execution")
             assert not errors, errors
             assert not network, network
-            assert shutil.disk_usage("C:/").free > 40 * 2**30
+            artifact_bytes = sum(p.stat().st_size for p in output.rglob("*") if p.is_file())
+            report["disk"]["artifact_bytes"] = artifact_bytes
+            report["disk"]["free_after_bytes"] = shutil.disk_usage("C:/").free
+            assert artifact_bytes <= artifact_budget, "UI artifacts exceeded their 128 MiB budget"
+            assert report["disk"]["free_after_bytes"] > reserve_bytes
             report["passed"] = True
         except Exception as error:
             report["passed"] = False

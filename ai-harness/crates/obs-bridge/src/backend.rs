@@ -2,6 +2,19 @@ use crate::*;
 use std::collections::BTreeMap;
 
 pub trait StudioBackend {
+    fn pending_hotkeys(&mut self) -> Vec<String> {
+        vec![]
+    }
+    /// Phase 3 native dispatch. Implementors must not acknowledge an unexecuted operation.
+    fn feature(&mut self, op: &str, _args: &serde_json::Value) -> Result<serde_json::Value> {
+        Err(Error::Native(format!(
+            "{op} is unavailable on this backend"
+        )))
+    }
+    fn capabilities(&self) -> serde_json::Value {
+        serde_json::json!({"source_types":[],"filter_types":[],"transition_types":[],"encoder_types":[],"output_types":[],"service_types":[],"available":false})
+    }
+
     /// Most recent measured source peak in dBFS, None when unavailable/stale.
     fn source_peak_db(&self, _source_id: &str) -> Option<f32> {
         None
@@ -44,6 +57,15 @@ impl MockBackend {
     }
 }
 impl StudioBackend for MockBackend {
+    fn capabilities(&self) -> serde_json::Value {
+        serde_json::json!({"source_types":SOURCES,"filter_types":FILTERS,"transition_types":TRANSITIONS,"encoder_types":ENCODERS,"output_types":["rtmp_output","whip_output","ffmpeg_mpegts_muxer","virtualcam_output","replay_buffer"],"service_types":["rtmp_custom","whip_custom"],"available":false,"simulated":true})
+    }
+    fn feature(&mut self, op: &str, args: &serde_json::Value) -> Result<serde_json::Value> {
+        self.operations
+            .push(format!("{op}:{}", redact(args.clone())));
+        Ok(serde_json::Value::Null)
+    }
+
     fn select_scene(&mut self, scene_id: &str) -> Result<()> {
         if !self.scenes.contains_key(scene_id) {
             return Err(Error::NotFound(scene_id.into()));

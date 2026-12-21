@@ -219,6 +219,8 @@ pub struct SourceInfo {
 }
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema)]
 pub struct SceneItem {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<SceneItem>,
     pub id: String,
     pub source: SourceInfo,
     pub transform: TransformSpec,
@@ -235,12 +237,15 @@ pub struct SceneInfo {
 pub enum RecordingContainer {
     HybridMp4,
     Mkv,
+    Mp4,
+    Mov,
 }
 #[derive(Serialize, Deserialize, Clone, Debug, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum VideoEncoder {
     NvencH264,
     AmfH264,
+    AmfHevc,
     X264,
 }
 impl VideoEncoder {
@@ -248,6 +253,7 @@ impl VideoEncoder {
         match self {
             Self::NvencH264 => "obs_nvenc_h264_tex",
             Self::AmfH264 => "h264_texture_amf",
+            Self::AmfHevc => "h265_texture_amf",
             Self::X264 => "obs_x264",
         }
     }
@@ -281,7 +287,8 @@ impl RecordingConfig {
             ));
         }
         let extension = match self.container {
-            RecordingContainer::HybridMp4 => "mp4",
+            RecordingContainer::HybridMp4 | RecordingContainer::Mp4 => "mp4",
+            RecordingContainer::Mov => "mov",
             RecordingContainer::Mkv => "mkv",
         };
         if self.output_path.extension().and_then(|e| e.to_str()) != Some(extension) {

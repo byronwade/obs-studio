@@ -133,7 +133,7 @@ fn constrain_schema(schema: &mut Value) {
     }
 }
 pub fn tools() -> Vec<Value> {
-    vec![
+    let mut list=vec![
     tool::<Empty>("obs_list_scenes","List studio scenes, sources, transforms, filters, and audio routes."),
     tool::<CreateScene>("obs_create_scene","Create a named OBS scene; names must be unique."),
     tool::<SelectScene>("obs_select_scene","Switch the program output to a scene."),
@@ -146,7 +146,9 @@ pub fn tools() -> Vec<Value> {
     tool::<Empty>("obs_stop_recording","Stop recording, wait for output finalization, and write <stem>.studio.json. Retry if sidecar persistence fails."),
     tool::<Empty>("obs_export_scene_collection","Export an OBS-compatible scene collection JSON object."),
     tool::<DispatchRequest>("logiccut_dispatch","Send intake, greenscreen, editing_craft, or render to the configured LogicCut runner with recording and studio manifest paths."),
-]
+];
+    list.extend(feature_tools());
+    list
 }
 
 pub struct McpServer<B: StudioBackend = MockBackend, R: LogicCutRunner = MockLogicCutRunner> {
@@ -331,6 +333,20 @@ impl<B: StudioBackend, R: LogicCutRunner> McpServer<B, R> {
                     Ok(value) => tool_result(value, false),
                     Err(message) => tool_result(json!({"error":message}), true),
                 });
+            }
+            _ if feature_tools().iter().any(|t| t["name"] == name) => {
+                let schema = feature_tools()
+                    .into_iter()
+                    .find(|t| t["name"] == name)
+                    .unwrap()["inputSchema"]
+                    .clone();
+                if !jsonschema::validator_for(&schema)
+                    .map_err(|_| (-32603, "Invalid tool schema".into()))?
+                    .is_valid(&args)
+                {
+                    return Err((-32602, format!("Invalid arguments for {name}")));
+                }
+                self.controller.call_feature(name, args)
             }
             _ => return Err((-32602, format!("Unknown tool: {name}"))),
         };

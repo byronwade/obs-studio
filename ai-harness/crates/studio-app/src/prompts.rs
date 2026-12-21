@@ -19,6 +19,15 @@ impl Inner {
                 .unwrap_or(json!({}));
             calls.push(self.tool(name, "Structured studio instruction", input));
             self.sync_active(&calls);
+        } else if let Some((tool, args)) = self.feature_prompt(text)? {
+            calls.push(self.tool(tool, "Studio", args));
+            let scenes = self.server.controller.list_scenes();
+            let program = self.server.controller.list_transitions()["program"]
+                .as_str()
+                .map(str::to_owned);
+            self.active = program
+                .and_then(|name| scenes.iter().position(|s| s.name == name))
+                .unwrap_or(self.active.min(scenes.len().saturating_sub(1)));
         } else if lower.starts_with("switch to ") {
             let requested = &text[10..];
             let scene = self
@@ -39,7 +48,7 @@ impl Inner {
         } else if lower.contains("stop") && lower.contains("rec") {
             calls.push(self.tool("obs_stop_recording", "Take + studio manifest", json!({})));
         } else if lower.contains("record") || lower.contains(" rec") {
-            let config = Self::recording_config(None, None, None, None)?;
+            let config = self.recording_config(None, None, None, None)?;
             calls.push(self.tool(
                 "obs_start_recording",
                 "Six-track take",

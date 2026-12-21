@@ -7,7 +7,7 @@ from playwright.sync_api import sync_playwright
 from verify_ui import launch_browser,ROOT,PROTOTYPE
 
 def main():
-    assert shutil.disk_usage('C:/').free>40*2**30
+    assert shutil.disk_usage('C:/').free > 8 * 2**30 + 128 * 2**20
     child=subprocess.Popen([str(ROOT/'target/debug/logiccut-studio.exe'),'--ipc-test'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,encoding='utf-8',creationflags=subprocess.CREATE_NO_WINDOW)
     lock=threading.Lock();calls=[];errors=[];network=[]
     def invoke(command,args=None):
@@ -54,11 +54,67 @@ def main():
             # Empty scene selections must still leave a working canvas and routing UI.
             page.evaluate('studio.submit(\'{"name":"obs_create_scene","input":{"name":"Empty"}}\')');idle()
             page.evaluate("studio.submit('Switch to Empty')");idle();assert state('scenes[studio.getState().scene].sources.length')==0
+            # Phase 3 forms use the real Rust IPC path with the mock backend.
+            # No capture startup, phone connection or network output is permitted.
+            page.evaluate("studio.submit('Switch to Main Cam + Green Screen')");idle()
+            page.evaluate("openStudioDrawer('pluginsDrawer')")
+            page.locator('#refreshPlugins').click();idle()
+            assert 'droidcam-obs' in page.locator('#pluginList').inner_text()
+            assert state('features.plugins.length') >= 30
+            source_count=state('scenes[0].sources.length')
+            page.locator('#droidIp').fill('192.168.1.20')
+            page.locator('#droidForm button').click();idle()
+            assert state('scenes[0].sources.length') == source_count, 'DroidCam configuration duplicated an existing labeled source'
+            page.evaluate("openStudioDrawer('studioModeDrawer')")
+            page.locator('#studioMode').check();idle()
+            page.locator('#previewScene').select_option('Intro Slate');idle()
+            assert state('scene') == 0
+            page.locator('#transitionKind').select_option('swipe_transition');idle()
+            page.locator('#takePreview').click();idle()
+            assert state('scene') == 3
+            page.evaluate("openStudioDrawer('outputsDrawer')")
+            page.locator('#streamServer').fill('rtmps://example.invalid/live')
+            page.locator('#streamKey').fill('BRIDGE-SECRET-DO-NOT-EMIT')
+            page.locator('#streamForm button').click();idle()
+            assert page.locator('#streamKey').input_value() == ''
+            for button,key in [('streamToggle','streaming'),('virtualToggle','virtualCam')]:
+                page.locator('#'+button).click();idle();assert state('features.'+key)
+                page.locator('#'+button).click();idle();assert not state('features.'+key)
+            page.evaluate("studio.submit('Start virtual camera')");idle();assert state('features.virtualCam')
+            assert page.locator('#virtualToggle').inner_text() == 'Stop virtual camera'
+            page.evaluate("studio.submit('Stop virtual camera')");idle();assert not state('features.virtualCam')
+            page.locator('#replayForm button').click();idle()
+            page.locator('#replayToggle').click();idle();assert state('features.replay')
+            page.locator('#saveReplay').click();idle()
+            page.locator('#replayToggle').click();idle();assert not state('features.replay')
+            page.evaluate("openStudioDrawer('encodingDrawer')")
+            page.locator('#applyProfile').click();idle()
+            page.locator('#container').select_option('mov')
+            page.locator('#encoderForm button').click();idle()
+            page.locator('#recordButton').click();idle();assert state('recording')
+            page.locator('#recordButton').click();idle();assert not state('recording')
+            assert state('runtime.recording.config.container') == 'mov'
+            Path(state('runtime.recording.manifest_path')).unlink()
+            page.locator('#videoFps').select_option('30000/1001')
+            page.locator('#videoForm button').click();idle()
+            page.evaluate("openStudioDrawer('monitoringDrawer')")
+            page.locator('#monitorMode').select_option('monitor_only')
+            page.locator('#applyMonitoring').click();idle()
+            page.evaluate("openStudioDrawer('diagnosticsDrawer')")
+            page.locator('#bindHotkey').click();idle()
+            page.locator('#triggerHotkey').click();idle()
+            page.locator('#getStats').click();idle()
+            assert 'dropped_frames' in page.locator('#statsOutput').inner_text()
+            assert 'BRIDGE-SECRET' not in page.evaluate('JSON.stringify(studio.getState())')
+            assert 'BRIDGE-SECRET' not in page.locator('body').inner_text()
+            page.locator('#importCollection').fill(json.dumps({'sources':[{'name':'Imported','id':'scene','settings':{'items':[]}}]}))
+            page.locator('#importForm button').click();idle()
+            assert state('scenes[0].name') == 'Imported'
             assert not errors,errors
             assert not network,network
             browser.close()
         assert child.poll() is None
-        expected={'studio_bootstrap','studio_run_ai_prompt','studio_select_scene','studio_set_transform','studio_add_filter','studio_set_audio_tracks','studio_start_recording','studio_stop_recording','studio_live_preview_frame'}
+        expected={'studio_list_plugins','studio_configure_droidcam','studio_set_studio_mode','studio_set_preview_scene','studio_set_transition','studio_transition_to_program','studio_configure_stream','studio_start_stream','studio_stop_stream','studio_start_virtual_cam','studio_stop_virtual_cam','studio_configure_replay_buffer','studio_start_replay_buffer','studio_save_replay','studio_stop_replay_buffer','studio_set_profile','studio_configure_encoder','studio_configure_video','studio_set_audio_mixer','studio_set_hotkey','studio_trigger_hotkey','studio_get_stats','studio_import_scene_collection','studio_bootstrap','studio_run_ai_prompt','studio_select_scene','studio_set_transform','studio_add_filter','studio_set_audio_tracks','studio_start_recording','studio_stop_recording','studio_live_preview_frame'}
         assert expected<=set(calls),expected-set(calls)
         print(json.dumps({'passed':True,'errors':errors,'external_requests':network,'rust_calls':len(calls),'commands':sorted(set(calls))},indent=2))
     finally:

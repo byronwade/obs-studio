@@ -56,12 +56,12 @@ fn all_tools_have_valid_complete_json_schemas() {
     let mut server = McpServer::default();
     let response = request(&mut server, "tools/list", json!({}));
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 43);
     let names = tools
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(names.len(), 12);
+    assert_eq!(names.len(), 43);
     for tool in tools {
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], "object");
@@ -341,5 +341,39 @@ fn stdio_binary_emits_only_responses_and_handles_multiple_lines() {
     assert_eq!(lines.len(), 3);
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[1]["error"]["code"], -32700);
-    assert_eq!(lines[2]["result"]["tools"].as_array().unwrap().len(), 12);
+    assert_eq!(lines[2]["result"]["tools"].as_array().unwrap().len(), 43);
+}
+
+#[test]
+fn phase3_jsonrpc_executes_every_tool_with_valid_schemas_and_no_secret_output() {
+    let mut server = McpServer::default();
+    call(
+        &mut server,
+        "obs_create_scene",
+        json!({"name":"Main Cam + Green Screen"}),
+    );
+    call(&mut server, "obs_create_scene", json!({"name":"Preview"}));
+    let cases: Vec<(String, Value)> =
+        serde_json::from_str(include_str!("../../../scripts/phase3-cases.json")).unwrap();
+    let tools = obs_bridge::feature_tools();
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, args) in cases {
+        let schema = &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+        let validator = jsonschema::validator_for(schema).unwrap();
+        assert!(validator.is_valid(&args), "{name}: {schema}");
+        let response = call(&mut server, &name, args);
+        assert!(!response.to_string().contains("PHASE3-SECRET"), "{name}");
+        seen.insert(name);
+    }
+    assert_eq!(seen.len(), 31);
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert!(seen.contains(name));
+        let invalid = request(
+            &mut server,
+            "tools/call",
+            json!({"name":name,"arguments":{"unexpected":true}}),
+        );
+        assert_eq!(invalid["error"]["code"], -32602, "{name}: {invalid}");
+    }
 }
