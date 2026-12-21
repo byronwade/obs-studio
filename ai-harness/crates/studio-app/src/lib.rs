@@ -56,7 +56,7 @@ fn allowed_logiccut_path(p: &std::path::Path) -> bool {
 }
 pub fn discover_runtime(headless: bool) -> RuntimeStatus {
     let paths = ObsRuntimePaths::discover();
-    let (version, error) = match ObsLibrary::load_default() {
+    let (version, _error) = match ObsLibrary::load_default() {
         Ok(lib) => (Some(lib.version_string()), None),
         Err(e) => (None, Some(e.to_string())),
     };
@@ -82,16 +82,11 @@ pub fn discover_runtime(headless: bool) -> RuntimeStatus {
         .logiccut_path
         .as_ref()
         .is_some_and(|p| allowed_logiccut_path(p) && p.is_file());
-    r.fallback_reason = if headless || std::env::var("LOGICCUT_HEADLESS").as_deref() == Ok("1") {
-        Some("Headless/test mode; capture devices untouched".into())
-    } else if running {
-        Some("obs64.exe running or process inventory unavailable; capture devices untouched".into())
-    } else if std::env::var("LOGICCUT_NATIVE_OBS").as_deref() != Ok("1") {
-        Some("Native OBS requires LOGICCUT_NATIVE_OBS=1".into())
-    } else if version.as_deref() != Some("33.0.3") {
-        Some(error.unwrap_or_else(|| format!("Expected OBS 33.0.3, found {version:?}")))
-    } else if paths.is_err() || r.core_plugins.is_empty() {
-        Some("OBS core plugins unavailable".into())
+    r.fallback_reason = if headless
+        || cfg!(test)
+        || std::env::var("LOGICCUT_MOCK_OBS").as_deref() == Ok("1")
+    {
+        Some("Headless/test or explicitly requested mock mode; capture devices untouched".into())
     } else {
         None
     };
@@ -155,6 +150,8 @@ pub struct ToolCall {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StudioBootstrap {
     #[serde(flatten)]
+    pub live: Value,
+    #[serde(flatten)]
     pub runtime: RuntimeStatus,
     pub active_scene: String,
     pub active_scene_index: usize,
@@ -202,7 +199,18 @@ impl LogicCutRunner for BoxRunner {
         self.0.run(r)
     }
 }
+mod phase4;
+mod preview_server;
+pub use phase4::*;
+
 struct Inner {
+    preview_server: Option<preview_server::PreviewServer>,
+    camera_inventory: Value,
+    camera_defaults: Value,
+    active_camera: Value,
+    droidcam_reachable: bool,
+    droidcam_probe: Option<phase4::DroidcamProbe>,
+    shutting_down: bool,
     server: McpServer<Backend, BoxRunner>,
     runtime: RuntimeStatus,
     active: usize,
@@ -213,6 +221,7 @@ impl Inner {
     fn snapshot(&self) -> StudioBootstrap {
         let scenes = self.server.controller.list_scenes();
         StudioBootstrap {
+            live: self.live_status(),
             runtime: self.runtime.clone(),
             active_scene: scenes
                 .get(self.active)
@@ -381,8 +390,12 @@ impl Inner {
                 .filter_map(|i|self.server.controller.backend().source_peak_db(&i.source.id)).collect::<Vec<_>>();
             json!({"track":track,"db":peaks.iter().copied().fold(-96.0f32,f32::max),"available":!peaks.is_empty(),"measurement":"maximum_routed_source_peak_dbfs"})
         }).collect::<Vec<_>>();
-        json!({"timestamp_ms":Utc::now().timestamp_millis(),"scene":s.active_scene,"width":1920,"height":1080,"fps":30,"obs_mode":s.runtime.obs_mode,"recording":s.recording,
-  "studio":s.studio,"audio_levels_db":levels,"layers":s.scenes[self.active].items,"handoffs":s.handoffs,"telemetry_note":"Live controller layers and measured routed source peaks; unavailable or stale audio samples are explicitly flagged"})
+        let mut preview = json!({"timestamp_ms":Utc::now().timestamp_millis(),"scene":s.active_scene,"width":1920,"height":1080,"fps":30,"obs_mode":s.runtime.obs_mode,"recording":s.recording,
+  "studio":s.studio,"audio_levels_db":levels,"layers":s.scenes[self.active].items,"handoffs":s.handoffs,"telemetry_note":"Live controller layers and measured routed source peaks; unavailable or stale audio samples are explicitly flagged"});
+        if let (Some(out), Some(live)) = (preview.as_object_mut(), self.live_status().as_object()) {
+            out.extend(live.clone());
+        }
+        preview
     }
 }
 pub fn source_kind(kind: &str) -> StudioResult<SourceKind> {
@@ -495,6 +508,7 @@ type Job = Box<dyn FnOnce(&mut Inner) + Send>;
 #[derive(Clone)]
 pub struct StudioState {
     sender: Arc<Mutex<mpsc::Sender<Job>>>,
+    owner: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 impl StudioState {
     pub fn production() -> StudioResult<Self> {
@@ -512,7 +526,7 @@ impl StudioState {
     ) -> StudioResult<Self> {
         let (tx, rx) = mpsc::channel::<Job>();
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        std::thread::Builder::new()
+        let owner = std::thread::Builder::new()
             .name("logiccut-obs-owner".into())
             .spawn(move || {
                 let mut runtime = discover_runtime(headless);
@@ -523,30 +537,24 @@ impl StudioState {
                             Backend::Native(Box::new(b))
                         }
                         Err(e) => {
-                            runtime.fallback_reason =
-                                Some(format!("Native initialization failed: {e}"));
-                            Backend::Mock(MockBackend::default())
+                            let _ = ready_tx
+                                .send(Err(format!("Native OBS initialization failed: {e}")));
+                            return;
                         }
                     }
                 } else {
                     Backend::Mock(MockBackend::default())
                 };
                 let mut controller = ObsController::new(backend);
-                if let Err(e) = seed(&mut controller) {
-                    if runtime.obs_mode == "native" {
-                        drop(controller);
-                        runtime.obs_mode = "mock_fallback".into();
-                        runtime.fallback_reason =
-                            Some(format!("Native source/device initialization failed: {e}"));
-                        controller = ObsController::new(Backend::Mock(MockBackend::default()));
-                        if let Err(e) = seed(&mut controller) {
-                            let _ = ready_tx.send(Err(e));
-                            return;
-                        }
-                    } else {
-                        let _ = ready_tx.send(Err(e));
-                        return;
-                    }
+                let defaults = phase4::read_camera_defaults();
+                let setup = if runtime.obs_mode == "native" {
+                    phase4::seed_live(&mut controller, &defaults)
+                } else {
+                    seed(&mut controller)
+                };
+                if let Err(e) = setup {
+                    let _ = ready_tx.send(Err(e));
+                    return;
                 }
                 let jobs = Arc::new(Mutex::new(json!({})));
                 let runner = runner.unwrap_or_else(|| {
@@ -556,14 +564,33 @@ impl StudioState {
                     })
                 });
                 let mut inner = Inner {
+                    preview_server: None,
+                    camera_inventory: json!({}),
+                    camera_defaults: defaults,
+                    active_camera: json!({}),
+                    droidcam_reachable: false,
+                    droidcam_probe: None,
+                    shutting_down: false,
                     server: McpServer::new(controller, BoxRunner(runner)),
                     runtime,
                     active: 0,
                     jobs,
                     events: None,
                 };
+                if inner.runtime.obs_mode == "native" {
+                    if let Err(e) = inner.start_live_preview() {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                }
                 let _ = ready_tx.send(Ok(()));
-                for job in rx {
+                loop {
+                    inner.poll_droidcam();
+                    let job = match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                        Ok(job) => job,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
                     let pending = inner.server.controller.backend_mut().pending_hotkeys();
                     for action in pending {
                         let _ =
@@ -582,13 +609,17 @@ impl StudioState {
                             }
                         }
                     }
-                    job(&mut inner)
+                    job(&mut inner);
+                    if inner.shutting_down {
+                        break;
+                    }
                 }
             })
             .map_err(|e| e.to_string())?;
         ready_rx.recv().map_err(|e| e.to_string())??;
         Ok(Self {
             sender: Arc::new(Mutex::new(tx)),
+            owner: Arc::new(Mutex::new(Some(owner))),
         })
     }
     fn execute<T: Send + 'static>(

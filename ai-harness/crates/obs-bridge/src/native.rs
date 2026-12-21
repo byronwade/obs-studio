@@ -19,12 +19,20 @@ macro_rules! optional {
 #[path = "native_features.rs"]
 mod native_features;
 use native_features::NativeFeatures;
+#[path = "native_cameras.rs"]
+mod native_cameras;
 
 fn c(text: &str) -> Result<CString> {
     CString::new(text).map_err(|_| Error::Invalid("interior NUL in OBS argument".into()))
 }
 fn path_c(path: &Path) -> Result<CString> {
-    c(&path.to_string_lossy().replace('\\', "/"))
+    // Rust canonicalize uses the extended-length prefix. OBS's UTF-8 file
+    // helpers do not accept the slash-normalized //?/C:/ form.
+    let text = path.to_string_lossy();
+    c(&text
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&text)
+        .replace('\\', "/"))
 }
 fn vec2(value: [f32; 2]) -> ffi::vec2 {
     let mut v: ffi::vec2 = unsafe { std::mem::zeroed() };
@@ -147,7 +155,7 @@ impl Drop for SourceMeter {
     }
 }
 
-/// Opt-in, thread-affine libobs host in this process. Never attaches to obs64.exe.
+/// Thread-affine libobs host in this process. Never attaches to obs64.exe.
 /// Constructing it initializes a separate GPU/audio context and loads studio modules.
 pub struct LibObsBackend {
     lib: Arc<ffi::ObsLibrary>,
@@ -179,7 +187,9 @@ impl LibObsBackend {
             video: ([1920, 1080], 30),
             _session: session,
         };
-        let data = path_c(&backend.paths.data.join("libobs"))?;
+        let mut data_path = backend.paths.data.join("libobs");
+        data_path.push("");
+        let data = path_c(&data_path)?;
         unsafe {
             (backend.lib.obs_add_data_path)(data.as_ptr());
         }
@@ -194,35 +204,77 @@ impl LibObsBackend {
         backend.configure_modules()?;
         Ok(backend)
     }
+    pub fn library(&self) -> Arc<ffi::ObsLibrary> {
+        self.lib.clone()
+    }
     pub fn load_default() -> Result<Self> {
         Self::new(ffi::ObsRuntimePaths::discover()?)
     }
     fn configure_modules(&mut self) -> Result<()> {
-        // Discover every installed package. Frontend-only plugins may fail in a
-        // standalone host; preserve and expose those failures instead of hiding them.
-        for plugin in self.paths.plugins.clone() {
+        // Register ALL locations before discovery and initialization. Core 33.x
+        // modules live in per-module directories; third-party modules use bin/64bit.
+        for plugin in &self.paths.plugins {
             let bin = path_c(plugin.dll_path.parent().unwrap())?;
             let data = path_c(&plugin.data_path)?;
             unsafe {
+                if plugin.origin == "core" {
+                    let legacy_data =
+                        path_c(&self.paths.data.join("obs-plugins").join(&plugin.name))?;
+                    (self.lib.obs_add_module_path)(bin.as_ptr(), legacy_data.as_ptr());
+                }
                 (self.lib.obs_add_module_path)(bin.as_ptr(), data.as_ptr());
             }
-            self.load_module(&plugin.dll_path, &plugin.data_path)?;
+        }
+        unsafe {
+            (self.lib.obs_load_all_modules)();
+        }
+        // In OBS 33 these legacy entry points are compatibility no-ops. A
+        // standalone host must open/init its discovered packages explicitly.
+        for plugin in self.paths.plugins.clone() {
+            // These packages require OBS's Qt frontend callbacks (or CEF host).
+            // Loading them in a Tauri host can abort the entire process. Their
+            // paths remain registered; capability inventory reports the reason.
+            if matches!(
+                plugin.name.as_str(),
+                "frontend-tools"
+                    | "obs-websocket"
+                    | "obs-multi-rtmp"
+                    | "obs-browser"
+                    | "decklink-output-ui"
+                    | "aja-output-ui"
+            ) {
+                self.module_failures
+                    .push(format!("{}: requires the OBS Qt/CEF frontend", plugin.name));
+                continue;
+            }
+            // The installed service catalogue module starts an internet updater.
+            // Defer it until an explicit streaming configuration requests it.
+            if plugin.name == "rtmp-services" {
+                continue;
+            }
+            // Core directories can also contain CEF dependency DLLs.
+            if plugin.origin == "core"
+                && plugin
+                    .dll_path
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .is_some_and(|n| n != plugin.name.as_str())
+            {
+                continue;
+            }
+            let mut module = ptr::null_mut();
+            let bin = path_c(&plugin.dll_path)?;
+            let data = path_c(&plugin.data_path)?;
+            unsafe {
+                let code = (self.lib.obs_open_module)(&mut module, bin.as_ptr(), data.as_ptr());
+                if code != 0 || module.is_null() || !(self.lib.obs_init_module)(module) {
+                    self.module_failures
+                        .push(format!("{}: load/init code {code}", plugin.name));
+                }
+            }
         }
         unsafe {
             (self.lib.obs_post_load_modules)();
-        }
-        Ok(())
-    }
-    fn load_module(&mut self, dll: &Path, data: &Path) -> Result<()> {
-        let bin = path_c(dll)?;
-        let data = path_c(data)?;
-        let mut module = ptr::null_mut();
-        unsafe {
-            let code = (self.lib.obs_open_module)(&mut module, bin.as_ptr(), data.as_ptr());
-            if code != 0 || module.is_null() || !(self.lib.obs_init_module)(module) {
-                self.module_failures
-                    .push(format!("{}: load/init code {code}", dll.display()));
-            }
         }
         Ok(())
     }
@@ -269,6 +321,35 @@ impl LibObsBackend {
 }
 impl StudioBackend for LibObsBackend {
     fn feature(&mut self, op: &str, args: &Value) -> Result<Value> {
+        if op.starts_with("phase4_") {
+            return self.camera_feature(op, args);
+        }
+        if op == "configure_stream"
+            && !self.native_capabilities()["service_types"]
+                .as_array()
+                .is_some_and(|s| s.iter().any(|id| id == "rtmp_custom"))
+        {
+            // Service catalogue updates are permitted only after the user
+            // explicitly requests networking through the stream controls.
+            if let Some(plugin) = self
+                .paths
+                .plugins
+                .iter()
+                .find(|p| p.name == "rtmp-services")
+            {
+                let mut module = ptr::null_mut();
+                let bin = path_c(&plugin.dll_path)?;
+                let data = path_c(&plugin.data_path)?;
+                unsafe {
+                    let code = (self.lib.obs_open_module)(&mut module, bin.as_ptr(), data.as_ptr());
+                    if code != 0 || module.is_null() || !(self.lib.obs_init_module)(module) {
+                        return Err(Error::Native(
+                            "RTMP service module could not initialize".into(),
+                        ));
+                    }
+                }
+            }
+        }
         self.feature_operation(op, args)
     }
     fn capabilities(&self) -> Value {

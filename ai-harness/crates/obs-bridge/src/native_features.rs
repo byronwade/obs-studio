@@ -329,7 +329,7 @@ impl LibObsBackend {
             unsafe {
                 update(source, data.raw);
             }
-            for key in ["resolution_str", "video_format"] {
+            for key in ["device_list", "resolution_str", "video_format"] {
                 let key = c(key)?;
                 let property = unsafe { get(props, key.as_ptr()) };
                 if !property.is_null() {

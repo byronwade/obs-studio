@@ -2,11 +2,28 @@
 use studio_app::*;
 use tauri::{Emitter, Manager};
 fn main() {
+    if std::env::args().any(|a| a == "--probe-live") {
+        match probe_live() {
+            Ok(report) => println!("{}", serde_json::to_string(&report).unwrap()),
+            Err(error) => {
+                println!("{}", serde_json::json!({"passed":false,"error":error}));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if std::env::args().any(|a| a == "--ipc-test") {
         run_headless_ipc().expect("headless IPC");
         return;
     }
     let state = StudioState::production().expect("initialize studio");
+    #[cfg(windows)]
+    unsafe {
+        extern "system" {
+            fn FreeConsole() -> i32;
+        }
+        FreeConsole();
+    }
     tauri::Builder::default()
         .manage(state)
         .setup(|app| {
@@ -22,6 +39,15 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            studio_list_cameras,
+            studio_refresh_cameras,
+            studio_select_camera,
+            studio_connect_droidcam,
+            studio_window_minimize,
+            studio_window_toggle_maximize,
+            studio_window_close,
+            studio_window_is_maximized,
+            studio_window_start_dragging,
             studio_bootstrap,
             studio_list_scenes,
             studio_create_scene,
@@ -68,6 +94,11 @@ fn main() {
             studio_trigger_hotkey,
             studio_get_stats,
         ])
-        .run(tauri::generate_context!())
-        .expect("run LogicCut Studio");
+        .build(tauri::generate_context!())
+        .expect("build LogicCut Studio")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                let _ = app.state::<StudioState>().shutdown();
+            }
+        });
 }

@@ -2,7 +2,9 @@
 #![allow(non_camel_case_types, non_snake_case, non_upper_case_globals)]
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 pub mod loader;
+mod video;
 pub use loader::*;
+pub use video::{encode_preview_jpeg, video_frame_to_rgb};
 
 #[cfg(test)]
 mod tests {
@@ -40,6 +42,33 @@ mod tests {
         let lib = ObsLibrary::load_default().unwrap();
         assert!(lib.version_string().starts_with("33.0.3"));
         assert_eq!(lib.version(), (33 << 24) | 3);
+        macro_rules! resolved {($($name:ident),*)=>{$(assert!(lib.optional.$name.is_some(),stringify!($name));)*}}
+        resolved!(
+            video_output_connect,
+            video_output_disconnect,
+            video_output_get_info,
+            obs_add_raw_video_callback,
+            obs_remove_raw_video_callback,
+            obs_source_properties,
+            obs_properties_first,
+            obs_properties_get,
+            obs_properties_destroy,
+            obs_property_next,
+            obs_property_name,
+            obs_property_list_item_count,
+            obs_property_list_item_name,
+            obs_property_list_item_string,
+            obs_property_button_clicked,
+            obs_data_set_string,
+            obs_data_set_int,
+            obs_data_set_bool,
+            obs_data_set_double,
+            obs_source_create_private,
+            obs_source_active,
+            obs_source_showing,
+            obs_source_get_width,
+            obs_source_get_height
+        );
         // No startup, GPU, module loading, device access, or interaction with obs64.exe.
         assert!(!unsafe { (lib.obs_initialized)() });
     }

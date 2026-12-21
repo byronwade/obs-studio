@@ -17,15 +17,17 @@
         "minWidth": 1024,
         "minHeight": 680,
         "resizable": true,
-        "decorations": true,
-        "backgroundColor": "#0B0C0E"
+        "decorations": false,
+        "backgroundColor": "#0B0C0E",
+        "shadow": true,
+        "center": true
       }
     ],
     "security": {
       "capabilities": [
         "default"
       ],
-      "csp": "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:"
+      "csp": "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:*; img-src 'self' data: blob: http://127.0.0.1:*"
     },
     "withGlobalTauri": true
   },

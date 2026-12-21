@@ -25,3 +25,12 @@ incremental = false
 
 [profile.dev.package."*"]
 debug = false
+
+# The live frame converter and tiny JPEG encoder must keep up with the camera.
+[profile.dev.package.libobs-sys]
+debug = false
+opt-level = 2
+
+[profile.dev.package.jpeg-encoder]
+debug = false
+opt-level = 2

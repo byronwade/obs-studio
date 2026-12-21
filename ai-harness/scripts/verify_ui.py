@@ -1,4 +1,4 @@
-"""Offline acceptance verification for the zen studio and Phase 3 drawers."""
+"""Offline acceptance verification for the frameless Phase 4 monitor and studio drawers."""
 import argparse
 from datetime import datetime, timezone
 import json
@@ -37,6 +37,18 @@ def verify():
     reserve_bytes, artifact_budget = 8 * 2**30, 128 * 2**20
     free_before = shutil.disk_usage("C:/").free
     assert free_before > reserve_bytes + artifact_budget, "C: must retain an 8 GiB reserve plus the bounded 128 MiB artifact budget"
+    config=json.loads((ROOT / "crates/studio-app/tauri.conf.json").read_text(encoding="utf-8"))
+    window=config["app"]["windows"][0]
+    for key,value in {"decorations":False,"shadow":True,"width":1440,"height":900,"minWidth":1024,"minHeight":680,"resizable":True,"center":True,"backgroundColor":"#0B0C0E"}.items():
+        assert window[key] == value, (key,window[key])
+    assert "http://127.0.0.1:*" in config["app"]["security"]["csp"]
+    permissions=json.loads((ROOT / "crates/studio-app/capabilities/default.json").read_text(encoding="utf-8"))["permissions"]
+    assert "core:default" in permissions
+    for action in ["minimize","toggle-maximize","close","start-dragging","is-maximized","maximize","unmaximize"]:
+        assert "core:window:allow-"+action in permissions
+    markup=PROTOTYPE.read_text(encoding="utf-8")
+    for forbidden in ["function presenter(","function blueprint(","function overhead(","function diagnostic(","function drawSource("]:
+        assert forbidden not in markup, forbidden
     parser = html5lib.HTMLParser(strict=False)
     parser.parse(PROTOTYPE.read_text(encoding="utf-8"))
     assert not parser.errors, parser.errors
@@ -90,7 +102,7 @@ def verify():
                 const roots=['app','workspace','deck','inspector'].map(id=>document.getElementById(id));
                 roots.forEach(e=>e.getBoundingClientRect());
                 await new Promise(r=>requestAnimationFrame(r));
-                const transitions=roots.flatMap(e=>e.getAnimations()).filter(a=>a instanceof CSSTransition);
+                roots.push(document.querySelector('.center'));const transitions=roots.flatMap(e=>e.getAnimations()).filter(a=>a instanceof CSSTransition);
                 await Promise.race([
                     Promise.all(transitions.map(a=>a.finished.catch(()=>{}))),
                     new Promise((_,reject)=>setTimeout(()=>reject(Error('Panel transition did not settle')),3000))
@@ -137,9 +149,11 @@ def verify():
                   scrollHeight:document.documentElement.scrollHeight,bodyWidth:document.body.scrollWidth,
                   bodyHeight:document.body.scrollHeight,composer:rect('promptForm'),canvas:rect('canvasShell'),
                   chips:rect('quickPrompts'),timeline:rect('timeline'),deck:rect('deck'),
-                  inspector:rect('inspector'),stage:rect('stage'),transport:rect(document.querySelector('.transport'))};
+                  inspector:rect('inspector'),stage:rect('stage'),transport:rect(document.querySelector('.transport')),titlebar:rect('titlebar'),windowClose:rect('windowClose')};
             }""")
             w, h = metrics["width"], metrics["height"]
+            assert metrics["titlebar"]["x"] == 0 and metrics["titlebar"]["y"] == 0 and metrics["titlebar"]["height"] == 40, (label, metrics)
+            assert metrics["windowClose"]["right"] == w and metrics["windowClose"]["y"] == 0, (label, metrics)
             assert metrics["scrollWidth"] <= w and metrics["scrollHeight"] <= h, (label, metrics)
             assert metrics["bodyWidth"] <= w and metrics["bodyHeight"] <= h, (label, metrics)
             for key in ["composer", "canvas", "chips"]:
@@ -250,7 +264,37 @@ def verify():
             load()
             assert page.locator("#audioLanes .lane").count() == 6
             assert state("scenes.length") == 4
-            assert page.evaluate("document.getElementById('viewport').getContext('2d').getImageData(0,0,1920,1080).data.some((v,i)=>i%4!==3&&v>100)")
+            # The program monitor must stay honestly black until a real frame arrives.
+            assert page.evaluate("!document.getElementById('viewport').getContext('2d').getImageData(0,0,1920,1080).data.some(v=>v)")
+            assert page.locator("#livePreviewImg").get_attribute("src") is None
+            assert page.locator("#monitorStatus").is_visible()
+            assert "Waiting for DroidCam (192.168.50.138:4747)" in page.locator("#monitorStatus").inner_text()
+            assert state("steps.length") == 0 and state("messages.length") == 0
+            assert page.locator("#canvasShell").evaluate("e=>getComputedStyle(e).backgroundColor") == "rgb(5, 6, 8)"
+            for name in ["Minimize window", "Maximize window", "Close window"]:
+                button=page.get_by_role("button",name=name,exact=True)
+                assert button.get_attribute("data-tauri-drag-region") == "false"
+                button.click(trial=True)
+            page.locator("#windowClose").hover()
+            page.wait_for_timeout(300)
+            assert page.locator("#windowClose").evaluate("e=>getComputedStyle(e).backgroundColor") == "rgb(220, 38, 38)"
+            command("Open Cameras and DroidCam")
+            page.keyboard.press("Enter")
+            settle()
+            assert page.locator("#cameraPanel").is_visible()
+            assert page.locator("#cameraWifiIp").input_value() == "192.168.50.138"
+            assert page.locator("#cameraWifiIp").get_attribute("readonly") is not None
+            assert page.locator("#cameraWifiPort").input_value() == "4747"
+            assert page.locator("#cameraList .camera-row").count() == 0
+            page.locator("#cameraMode").select_option("usb")
+            assert page.locator("#cameraUsbDevice").is_visible()
+            page.locator("#refreshCameras").click()
+            assert "desktop app" in page.locator("#cameraNote").inner_text()
+            page.get_by_role("button",name="Close scene deck",exact=True).click()
+            page.locator("#connectDroidcamQuick").click()
+            assert state("leftOpen")
+            page.get_by_role("button",name="Close scene deck",exact=True).click()
+            checks.append("Phase 4: honest black 16:9 monitor; no fake viewport art; no startup cards; frameless titlebar at y=0/40px; custom controls, red close hover, camera panel/USB/refresh and Cmd+K quick access")
 
             # AC4: each chip changes semantic studio state, streams running then completed tools.
             actions = [

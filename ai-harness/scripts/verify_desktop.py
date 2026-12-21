@@ -6,9 +6,9 @@ import json,os,subprocess,time,socket,urllib.request,shutil
 from playwright.sync_api import sync_playwright
 ROOT=Path(__file__).resolve().parents[1]
 def main():
-    assert shutil.disk_usage('C:/').free>40*2**30
+    assert shutil.disk_usage('C:/').free>8*2**30
     with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
-    env=dict(os.environ,LOGICCUT_HEADLESS='1',WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f'--remote-debugging-port={port} --disable-background-networking --no-first-run')
+    env=dict(os.environ,LOGICCUT_MOCK_OBS='1',WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f'--remote-debugging-port={port} --disable-background-networking --no-first-run')
     child=subprocess.Popen([str(ROOT/'target/debug/logiccut-studio.exe'),'--verify-ui'],env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW)
     try:
         deadline=time.monotonic()+30

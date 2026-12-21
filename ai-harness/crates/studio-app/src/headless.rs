@@ -17,6 +17,18 @@ fn optional<T: serde::de::DeserializeOwned>(v: &Value, key: &str) -> StudioResul
 }
 pub fn handle_ipc(state: &StudioState, command: &str, args: Value) -> StudioResult<Value> {
     match command {
+        "studio_list_cameras" => state.list_cameras(false),
+        "studio_refresh_cameras" => state.list_cameras(true),
+        "studio_select_camera" => {
+            state.select_camera(required(&args, "deviceId")?, required(&args, "name")?)
+        }
+        "studio_connect_droidcam" => state.connect_droidcam(
+            required(&args, "wifiIp")?,
+            required(&args, "wifiPort")?,
+            required(&args, "mode")?,
+            required(&args, "activate")?,
+            optional(&args, "usbDevice")?,
+        ),
         "studio_bootstrap" => state.bootstrap().map(|v| json!(v)),
         "studio_list_scenes" => state.list_scenes(),
         "studio_create_scene" => state.create_scene(required(&args, "name")?),

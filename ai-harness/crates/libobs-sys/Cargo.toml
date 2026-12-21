@@ -9,6 +9,7 @@ build = "build.rs"
 serde.workspace = true
 libloading.workspace = true
 thiserror.workspace = true
+jpeg-encoder = "0.6"
 
 [build-dependencies]
 bindgen = "0.72"

@@ -41,6 +41,7 @@ fn main() {
         .allowlist_type("(obs_.*|gs_.*|video_.*|audio_.*|vec[234]|speaker_layout)")
         .allowlist_var("(OBS_.*|MAX_AUDIO_MIXES|VIDEO_.*|SPEAKERS_.*)")
         .allowlist_function("obs_.*")
+        .allowlist_function("video_output_.*")
         .allowlist_function(
             "(proc_handler_call|calldata_.*|bfree|os_cpu_usage_info_.*|os_get_proc_resident_size|media_remux_.*)",
         )
