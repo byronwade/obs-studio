@@ -8,7 +8,19 @@ cameraPanel.innerHTML=`<h3>Cameras &amp; DroidCam</h3><span class="camera-badge"
 <div id="cameraUsbWrap" hidden><label for="cameraUsbDevice">USB phone</label><select id="cameraUsbDevice"><option value="">Refresh devices to discover USB phones</option></select></div>
 <div class="camera-buttons"><button type="button" class="quiet-button" id="refreshCameras">Refresh Devices</button><button class="quiet-button" id="activateDroidcam">Connect / Activate DroidCam</button></div></form><p id="cameraNote" role="status">The phone must have DroidCam OBS open.</p>`;
 document.querySelector('#deck .panel-scroll').prepend(cameraPanel);
-let cameraInventory=null,previewUrl=null,previewLoaded=false;
+let cameraInventory=null,previewUrl=null,previewMode='mjpeg',previewTimer=null,previewPending=0,latestPreview={};
+
+function tickLivePreview(){
+ const image=$('livePreviewImg');
+ if(!previewUrl||!latestPreview.obs_live)return;
+ if(latestPreview.has_non_black_frame&&image.naturalWidth===0)previewMode='jpeg';
+ if(previewMode==='jpeg'&&latestPreview.has_non_black_frame&&(!previewPending||performance.now()-previewPending>1500)){
+  previewPending=performance.now();image.src=previewUrl.replace('/preview.mjpg','/frame.jpg')+'?t='+Date.now();
+ }
+ // Multipart streams may decode frames without firing load until the stream ends.
+ image.hidden=!(latestPreview.has_non_black_frame&&image.naturalWidth>0);
+ $('monitorStatus').hidden=!image.hidden;
+}
 
 function openCameras(){setPanel('left',true);cameraPanel.scrollIntoView({block:'start'});$('cameraMode').focus()}
 async function cameraAction(action){
@@ -27,32 +39,33 @@ function renderCameraInventory(data){
 }
 function updateCameraStatus(data){
  const active=data.active_camera,name=active?.name||'No camera selected';
- const size=active?.source_status;const resolution=data.has_non_black_frame?`${size?.width||$('livePreviewImg').naturalWidth} × ${size?.height||$('livePreviewImg').naturalHeight}`:null;
- $('cameraBadge').textContent=[data.obs_live?(data.camera_status||'Waiting for phone'):'Offline',data.obs_live?name:null,data.has_non_black_frame?`${Number(data.fps??0).toFixed(1)} FPS`:null,resolution].filter(Boolean).join(' · ');
+ $('cameraBadge').textContent=[data.obs_live?(data.camera_status||'Waiting for phone'):'Offline',data.obs_live?name:null].filter(Boolean).join(' · ');
 }
 function applyLivePreview(data){
+ latestPreview=data;
  const image=$('livePreviewImg');
  if(data.obs_live&&typeof data.preview_url==='string'&&/^http:\/\/127\.0\.0\.1:\d+\/preview\.mjpg$/.test(data.preview_url)){
-  if(previewUrl!==data.preview_url){previewUrl=data.preview_url;previewLoaded=false;image.crossOrigin='anonymous';image.src=previewUrl;}
-  image.hidden=!(previewLoaded&&data.has_non_black_frame);
- }else{image.hidden=true;if(previewUrl){image.removeAttribute('src');previewUrl=null;previewLoaded=false;}}
+  if(previewUrl!==data.preview_url){previewUrl=data.preview_url;previewMode='mjpeg';previewPending=0;image.crossOrigin='anonymous';image.src=previewUrl;}
+  if(!previewTimer)previewTimer=setInterval(tickLivePreview,33);
+  tickLivePreview();
+ }else{image.hidden=true;if(previewTimer){clearInterval(previewTimer);previewTimer=null}if(previewUrl){image.removeAttribute('src');previewUrl=null;previewPending=0;}}
  $('monitorStatus').hidden=!image.hidden;
  const ip=data.camera_defaults?.droidcam?.wifi_ip||'192.168.50.138',port=data.camera_defaults?.droidcam?.app_port||4747;
  const active=data.active_camera;
- $('monitorStatusText').textContent=active&&active.kind==='dshow_input'?`Waiting for ${active.name}`:(data.obs_live?(data.camera_status||(data.droidcam_reachable?`Connecting to DroidCam at ${ip}:${port}...`:`Waiting for DroidCam app on iPhone (${ip}:${port} not reachable yet)`)):`Waiting for DroidCam (${ip}:${port})`);
- $('monitorHint').textContent=data.obs_live?(active?.kind==='dshow_input'?'Camera is not delivering video. It may be in use by another application.':'Open DroidCam OBS on iPhone or select a camera'):'Offline preview · open LogicCut Studio for live cameras';
+ $('monitorStatusText').textContent=active&&active.kind!=='droidcam_obs'&&!data.has_non_black_frame?`Waiting for ${active.name}`:(data.obs_live?(data.camera_status||(data.droidcam_reachable?`Connecting to DroidCam at ${ip}:${port}...`:`Waiting for DroidCam app on iPhone (${ip}:${port} not reachable yet)`)):`Waiting for DroidCam (${ip}:${port})`);
+ $('monitorHint').textContent=data.camera_status_subtitle||(data.obs_live?(active?.kind==='dshow_input'?'Camera is not delivering video. It may be in use by another application.':'Open DroidCam OBS on iPhone or select a camera'):'Offline preview · open LogicCut Studio for live cameras');
  updateCameraStatus(data);
  if(cameraInventory&&active){document.querySelectorAll('#cameraList .camera-row').forEach((b,i)=>b.setAttribute('aria-pressed',String(cameraInventory.connected_cameras?.[i]?.device_id===active.device_id)))}
 }
-$('livePreviewImg').onload=()=>{previewLoaded=true;applyLivePreview(state.liveFrame||state.runtime||{})};
-$('livePreviewImg').onerror=()=>{previewLoaded=false;$('livePreviewImg').hidden=true;$('monitorStatus').hidden=false;$('monitorHint').textContent='Live preview disconnected. Refresh cameras to reconnect.';previewUrl=null};
+$('livePreviewImg').onload=()=>{previewPending=0;const image=$('livePreviewImg');image.hidden=!latestPreview.has_non_black_frame;$('monitorStatus').hidden=!image.hidden};
+$('livePreviewImg').onerror=()=>{previewPending=0;previewMode='jpeg';$('livePreviewImg').hidden=true;$('monitorStatus').hidden=false;};
 async function loadCameraInventory(){if(nativeInvoke&&state.runtime?.obs_live)renderCameraInventory(await nativeInvoke('studio_list_cameras'))}
 function connectDroidcam(){return cameraAction(()=>nativeInvoke('studio_connect_droidcam',{wifiIp:$('cameraWifiIp').value,wifiPort:Number($('cameraWifiPort').value),mode:$('cameraMode').value,activate:true,usbDevice:$('cameraUsbDevice').value||null}))}
 $('cameraConnectForm').onsubmit=e=>{e.preventDefault();connectDroidcam()};
 $('cameraMode').onchange=()=>{$('cameraUsbWrap').hidden=$('cameraMode').value!=='usb'};
 $('refreshCameras').onclick=()=>cameraAction(()=>nativeInvoke('studio_refresh_cameras'));
 $('connectDroidcamQuick').onclick=()=>{openCameras();if(nativeInvoke)connectDroidcam()};
-$('useC922Quick').onclick=()=>{openCameras();if(nativeInvoke)cameraAction(async()=>{const inventory=await nativeInvoke('studio_refresh_cameras');renderCameraInventory(inventory);const c=inventory.connected_cameras.find(c=>/c922/i.test(c.name));if(!c)throw Error('C922 Webcam was not detected. Check its USB connection and refresh devices.');return nativeInvoke('studio_select_camera',{deviceId:c.device_id,name:c.name})})};
+$('useC922Quick').onclick=()=>{openCameras();if(nativeInvoke)cameraAction(async()=>{const inventory=await nativeInvoke('studio_list_cameras');renderCameraInventory(inventory);const c=inventory.connected_cameras.find(c=>/c922/i.test(c.name));if(!c)throw Error('C922 Webcam was not detected. Check its USB connection and refresh devices.');return nativeInvoke('studio_select_camera',{deviceId:c.device_id,name:c.name})})};
 const previousFeatureCommands=featureCommands;
 featureCommands=()=>[{label:'Open Cameras and DroidCam',group:'Cameras',icon:'camera',run:openCameras},
  {label:'Connect DroidCam',group:'Cameras',icon:'camera',run:()=>{openCameras();connectDroidcam()}},

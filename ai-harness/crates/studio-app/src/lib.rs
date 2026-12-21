@@ -28,24 +28,7 @@ pub struct RuntimeStatus {
 }
 /// Read-only inventory; never controls obs64.exe or opens its devices.
 pub fn obs_process_running() -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        match std::process::Command::new("tasklist.exe")
-            .args(["/FI", "IMAGENAME eq obs64.exe", "/FO", "CSV", "/NH"])
-            .creation_flags(0x08000000)
-            .output()
-        {
-            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
-                .to_lowercase()
-                .contains("\"obs64.exe\""),
-            _ => true,
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        true
-    }
+    phase4::process_running("obs64.exe")
 }
 fn allowed_logiccut_path(p: &std::path::Path) -> bool {
     let text = p.to_string_lossy().replace('/', "\\").to_lowercase();
@@ -209,6 +192,7 @@ struct Inner {
     camera_defaults: Value,
     active_camera: Value,
     droidcam_reachable: bool,
+    obs64_running: bool,
     droidcam_probe: Option<phase4::DroidcamProbe>,
     shutting_down: bool,
     server: McpServer<Backend, BoxRunner>,
@@ -569,6 +553,7 @@ impl StudioState {
                     camera_defaults: defaults,
                     active_camera: json!({}),
                     droidcam_reachable: false,
+                    obs64_running: runtime.obs_running,
                     droidcam_probe: None,
                     shutting_down: false,
                     server: McpServer::new(controller, BoxRunner(runner)),
@@ -770,7 +755,10 @@ impl StudioState {
         })
     }
     pub fn live_preview_frame(&self) -> StudioResult<Value> {
-        self.execute(|i| Ok(i.preview()))
+        self.execute(|i| {
+            i.refresh_reachability(false);
+            Ok(i.preview())
+        })
     }
     pub fn run_ai_prompt(&self, prompt: String) -> StudioResult<PromptResult> {
         self.execute(move |i| i.prompt(prompt))

@@ -87,6 +87,7 @@ fn health(frames: &Mutex<Frames>, url: &str) -> Value {
         value = json!({});
     }
     value["preview_url"] = json!(url);
+    value["frame_url"] = json!(url.replace("/preview.mjpg", "/frame.jpg"));
     value["frames_rendered"] = json!(f.frames_rendered);
     value["non_black_frames"] = json!(f.non_black_frames);
     value["fps"] = json!(f
@@ -102,6 +103,7 @@ fn health(frames: &Mutex<Frames>, url: &str) -> Value {
             && f.last_frame
                 .is_some_and(|t| t.elapsed() < Duration::from_millis(750))
     );
+    super::phase4::decorate_camera_status(&mut value);
     value
 }
 
@@ -120,12 +122,32 @@ fn serve(mut stream: TcpStream, frames: Arc<Mutex<Frames>>, stop: Arc<AtomicBool
             break;
         }
     }
-    let path = String::from_utf8_lossy(&request[..n]);
+    let request = String::from_utf8_lossy(&request[..n]);
+    let mut parts = request.split_whitespace();
+    let method = parts.next().unwrap_or_default();
+    let path = parts
+        .next()
+        .unwrap_or_default()
+        .split('?')
+        .next()
+        .unwrap_or_default();
     let headers = "Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nX-Content-Type-Options: nosniff\r\n";
-    if path.starts_with("GET /health ") {
+    if method == "GET" && path == "/health" {
         let body = health(&frames, &url).to_string();
         let _ = write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
-    } else if path.starts_with("GET /preview.mjpg ") {
+    } else if method == "GET" && path == "/frame.jpg" {
+        let jpeg = frames
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .jpeg
+            .clone();
+        if jpeg.is_empty() {
+            let _ = write!(stream, "HTTP/1.1 503 Service Unavailable\r\n{headers}Retry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        } else {
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", jpeg.len())
+                .and_then(|_| stream.write_all(&jpeg));
+        }
+    } else if method == "GET" && path == "/preview.mjpg" {
         if write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n{headers}Connection: close\r\n\r\n").is_err() { return; }
         let mut previous = 0;
         while !stop.load(Ordering::Acquire) {
@@ -314,6 +336,56 @@ impl Drop for PreviewServer {
 mod tests {
     use super::*;
     use std::ptr;
+    #[test]
+    fn jpeg_snapshot_serves_query_strings_headers_and_exact_latest_bytes() {
+        let jpeg = ffi::encode_preview_jpeg(&vec![180; 16 * 16 * 3], 16, 16).unwrap();
+        let frames = Arc::new(Mutex::new(Frames {
+            jpeg: Arc::new(jpeg.clone()),
+            ..Default::default()
+        }));
+        for (path, status) in [
+            ("/frame.jpg?t=123", "200 OK"),
+            ("/frame.jpg-extra", "404 Not Found"),
+            ("/frame.jpg", "503 Service Unavailable"),
+        ] {
+            if status.starts_with("503") {
+                frames.lock().unwrap().jpeg = Arc::new(vec![]);
+            }
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let shared = frames.clone();
+            let worker = thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                serve(
+                    stream,
+                    shared,
+                    Arc::new(AtomicBool::new(false)),
+                    "http://127.0.0.1:1/preview.mjpg".into(),
+                );
+            });
+            let mut client = TcpStream::connect(address).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            let mut response = vec![];
+            client.read_to_end(&mut response).unwrap();
+            worker.join().unwrap();
+            assert!(response.starts_with(format!("HTTP/1.1 {status}").as_bytes()));
+            if status.starts_with("200") {
+                let split = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+                let headers = String::from_utf8_lossy(&response[..split]);
+                for header in [
+                    "Content-Type: image/jpeg",
+                    "Cache-Control: no-store",
+                    "Access-Control-Allow-Origin: *",
+                ] {
+                    assert!(headers.contains(header));
+                }
+                assert_eq!(response[split..], jpeg);
+            }
+        }
+    }
     #[test]
     fn converts_real_plane_strides_and_rejects_invalid_frames() {
         let mut f: ffi::video_data = unsafe { std::mem::zeroed() };

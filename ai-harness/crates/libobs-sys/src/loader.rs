@@ -408,6 +408,7 @@ optional_api! {
     fn obs_sceneitem_set_locked(*mut obs_sceneitem_t, bool) -> bool;
     fn obs_sceneitem_set_order_position(*mut obs_sceneitem_t, i32) -> ();
     fn obs_sceneitem_set_alignment(*mut obs_sceneitem_t, u32) -> ();
+    fn obs_sceneitem_set_bounds_alignment(*mut obs_sceneitem_t, u32) -> ();
     fn obs_set_audio_monitoring_device(*const c_char, *const c_char) -> bool;
     fn obs_transition_start(*mut obs_source_t, obs_transition_mode, u32, *mut obs_source_t) -> bool;
     fn obs_transition_set(*mut obs_source_t, *mut obs_source_t) -> ();

@@ -495,6 +495,7 @@ impl StudioBackend for LibObsBackend {
                 raw,
                 t.bounds_type.obs_value() as ffi::obs_bounds_type,
             );
+            (optional!(self.lib, obs_sceneitem_set_bounds_alignment))(raw, 0);
             (self.lib.obs_sceneitem_set_visible)(raw, t.visible);
             (optional!(self.lib, obs_sceneitem_set_order_position))(raw, t.order);
         }

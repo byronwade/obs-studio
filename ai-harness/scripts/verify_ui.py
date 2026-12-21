@@ -1,5 +1,6 @@
 """Offline acceptance verification for the frameless Phase 4 monitor and studio drawers."""
 import argparse
+import base64
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -26,6 +27,58 @@ def launch_browser(chromium, attempts):
             attempts.append({"channel": channel, "launched": True})
             return browser
     raise RuntimeError("Neither msedge nor chrome could launch; see browser_attempts in verification.json")
+
+
+def verify_jpeg_fallback(browser, errors):
+    """Exercise stalled multipart decoding and real JPEG decoding with local routes."""
+    context = browser.new_context()
+    page = context.new_page()
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    requests = []
+    try:
+        page.goto(PROTOTYPE.as_uri(), wait_until="load")
+        page.wait_for_function("window.studio")
+        jpeg = base64.b64decode(page.evaluate("""() => {
+            const c=document.createElement('canvas');c.width=32;c.height=18;
+            const x=c.getContext('2d');x.fillStyle='#d26034';x.fillRect(0,0,32,18);
+            return c.toDataURL('image/jpeg').split(',')[1];
+        }"""))
+        def reply(route):
+            requests.append(route.request.url)
+            route.fulfill(status=200, content_type="image/jpeg", body=jpeg,
+                          headers={"Cache-Control":"no-store", "Access-Control-Allow-Origin":"*"})
+        page.route("http://127.0.0.1:54321/**", reply)
+        page.evaluate("""() => {
+            const image=document.getElementById('livePreviewImg');
+            const width=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,'naturalWidth').get;
+            // Reproduce WebView2's stalled multipart decoder without failed network requests.
+            Object.defineProperty(image,'naturalWidth',{configurable:true,get(){
+                return this.src.includes('/preview.mjpg')?0:width.call(this);
+            }});
+            window.previewFixture={obs_live:true,preview_url:'http://127.0.0.1:54321/preview.mjpg',
+                has_non_black_frame:false,obs64_running:true,droidcam_reachable:true,
+                droidcam_busy_by_obs:true,active_camera:{kind:'droidcam_obs'},
+                camera_status:'OBS Studio is currently connected to your iPhone (192.168.50.138:4747)',
+                camera_status_subtitle:'DroidCam OBS only allows one app at a time. Close OBS Studio (or deactivate DroidCam in OBS) and LogicCut Studio will connect automatically.'};
+            applyLivePreview(previewFixture);
+        }""")
+        page.wait_for_function("document.getElementById('livePreviewImg').src.endsWith('/preview.mjpg')")
+        assert page.locator("#monitorStatus").is_visible()
+        assert "Close OBS Studio" in page.locator("#monitorHint").inner_text()
+        page.evaluate("() => {previewFixture.has_non_black_frame=true;previewFixture.camera_status_subtitle='';applyLivePreview(previewFixture)}")
+        page.wait_for_function("document.getElementById('livePreviewImg').naturalWidth===32 && !document.getElementById('livePreviewImg').hidden")
+        assert not page.locator("#monitorStatus").is_visible()
+        page.wait_for_function("document.getElementById('livePreviewImg').src.includes('/frame.jpg?t=')")
+        page.wait_for_timeout(350)
+        assert sum('/frame.jpg?t=' in url for url in requests) >= 2, requests
+        page.evaluate("applyLivePreview({obs_live:false})")
+        count = len(requests)
+        page.wait_for_timeout(250)
+        assert len(requests) == count, "Offline preview must stop JPEG polling"
+        assert page.locator("#livePreviewImg").is_hidden()
+    finally:
+        context.close()
 
 
 def verify():
@@ -619,6 +672,9 @@ def verify():
             checks.append("390px zen fits; reduced motion removes animations/transitions and retains tool execution")
             assert not errors, errors
             assert not network, network
+            verify_jpeg_fallback(browser, errors)
+            assert not errors, errors
+            checks.append("Phase 4.1: OBS conflict subtitle, stalled multipart fallback to decoded JPEG, repeated cache-busted snapshots, immediate overlay removal and polling cleanup")
             artifact_bytes = sum(p.stat().st_size for p in output.rglob("*") if p.is_file())
             report["disk"]["artifact_bytes"] = artifact_bytes
             report["disk"]["free_after_bytes"] = shutil.disk_usage("C:/").free

@@ -42,31 +42,28 @@ impl LibObsBackend {
         }
         unsafe { destroy(props) };
         let mut clicked = vec![];
-        // Refresh first. Reacquire properties after each callback, which may rebuild them.
-        for refresh in [true, false] {
-            for key in &buttons {
-                let matches = if refresh {
-                    activate && key.to_lowercase().contains("refresh")
-                } else {
-                    activation_button(key, activate)
-                };
-                if !matches {
-                    continue;
-                }
-                let key_c = c(key)?;
-                let props = unsafe { properties(raw) };
-                if props.is_null() {
-                    return Err(Error::Native("DroidCam properties unavailable".into()));
-                }
-                let p = unsafe { get(props, key_c.as_ptr()) };
-                if !p.is_null() && unsafe { kind(p) } == ffi::OBS_PROPERTY_BUTTON {
-                    unsafe { click(p, raw.cast()) };
-                    clicked.push(key.clone());
-                }
-                unsafe { destroy(props) };
+        // Device discovery is an explicit user action. USB discovery can block
+        // inside the plugin; never run it on the timed Wi-Fi reconnect path.
+        // Reacquire properties after each callback, which may rebuild them.
+        for key in &buttons {
+            if !activation_button(key, activate) {
+                continue;
             }
+            let key_c = c(key)?;
+            let props = unsafe { properties(raw) };
+            if props.is_null() {
+                return Err(Error::Native("DroidCam properties unavailable".into()));
+            }
+            let p = unsafe { get(props, key_c.as_ptr()) };
+            if !p.is_null() && unsafe { kind(p) } == ffi::OBS_PROPERTY_BUTTON {
+                unsafe { click(p, raw.cast()) };
+                clicked.push(key.clone());
+            }
+            unsafe { destroy(props) };
         }
-        Ok(json!({"property_names":names,"button_names":buttons,"buttons_clicked":clicked,"activate":activate}))
+        Ok(
+            json!({"property_names":names,"button_names":buttons,"buttons_clicked":clicked,"activate":activate}),
+        )
     }
 
     pub fn camera_status(&self, source_id: &str) -> Result<Value> {
@@ -158,9 +155,34 @@ impl LibObsBackend {
                 if droidcam_loaded {
                     cameras.insert(0,json!({"device_id":"droidcam_obs","name":"iPhone Main (DroidCam)","kind":"droidcam_obs"}));
                 }
+                let mut monitors = vec![];
+                if self.input_loaded("monitor_capture")? {
+                    // OBS 33 uses a stable monitor_id string, not the legacy index.
+                    let raw = unsafe {
+                        (optional!(self.lib, obs_source_create_private))(
+                            c("monitor_capture")?.as_ptr(),
+                            c("Display discovery")?.as_ptr(),
+                            ptr::null_mut(),
+                        )
+                    };
+                    if raw.is_null() {
+                        return Err(Error::Native(
+                            "Display discovery source creation failed".into(),
+                        ));
+                    }
+                    let result = self.property_list(raw, "monitor_id");
+                    unsafe {
+                        (self.lib.obs_source_release)(raw);
+                    }
+                    monitors = result?
+                        .into_iter()
+                        .filter(|m| m["device_id"] != "DUMMY")
+                        .collect();
+                    cameras.push(json!({"device_id":"monitor_capture","name":"Display Capture","kind":"monitor_capture"}));
+                }
                 Ok(
                     json!({"obs_live":true,"dshow_loaded":dshow_loaded,"droidcam_loaded":droidcam_loaded,
-                    "droidcam_source_created":droid.is_some(),"connected_cameras":cameras,"droidcam_devices":devices,
+                    "droidcam_source_created":droid.is_some(),"connected_cameras":cameras,"droidcam_devices":devices,"display_monitors":monitors,
                     "module_failures":self.module_failures}),
                 )
             }
@@ -168,7 +190,8 @@ impl LibObsBackend {
                 self.camera_status(args["source_id"].as_str().unwrap_or_default())
             }
             "phase4_activate_droidcam" => {
-                let activate = args["activate"].as_bool()
+                let activate = args["activate"]
+                    .as_bool()
                     .ok_or_else(|| Error::Invalid("activate must be a boolean".into()))?;
                 self.activate_droidcam(args["source_id"].as_str().unwrap_or_default(), activate)
             }

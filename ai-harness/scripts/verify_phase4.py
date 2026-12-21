@@ -24,11 +24,11 @@ def main():
               ('probe-live',[str(ROOT/'target/debug/logiccut-studio.exe'),'--probe-live']),
               ('verify-ui',[sys.executable,'scripts/verify_ui.py']),
               ('live-desktop',[sys.executable,'scripts/verify_live_desktop.py'])]
-    baseline_path=ROOT/'target/phase4/protected-config-before.json'
-    if baseline_path.is_file():baseline=json.loads(baseline_path.read_text(encoding='utf-8'))
-    else:
-        config=Path(os.environ['APPDATA'])/'obs-studio/basic/scenes/Leaks_and_Logic.json'
-        baseline={'path':str(config),'sha256':digest(config)}
+    # Each run protects the current collection; an old run's hash may legitimately
+    # predate changes made by the user in their own OBS session.
+    config=Path(os.environ['APPDATA'])/'obs-studio/basic/scenes/Leaks_and_Logic.json'
+    baseline={'path':str(config),'sha256':digest(config)}
+    (output/'protected-config-before.json').write_text(json.dumps(baseline,indent=2),encoding='utf-8')
     receipts=[]
     report={'passed':False,'verified_utc':datetime.now(timezone.utc).isoformat(),'artifacts':str(output),'steps':receipts}
     try:
@@ -50,7 +50,9 @@ def main():
                 report['rust_tests_passed']=sum(int(passed) for passed,_ in summaries)
             if name=='probe-live':
                 probe=json.loads(result.stdout)
-                for key in ['passed','obs_live','droidcam_loaded','dshow_loaded','droidcam_source_created','mjpeg_verified','clean_shutdown']:assert probe[key],key
+                for key in ['passed','obs_live','droidcam_loaded','dshow_loaded','droidcam_source_created','mjpeg_verified','frame_jpeg_verified','display_non_black_verified','clean_shutdown']:assert probe[key],key
+                for key in ['droidcam_reachable','obs64_running','droidcam_busy_by_obs']:assert isinstance(probe[key],bool),key
+                assert probe['droidcam_busy_by_obs']==(probe['droidcam_reachable'] and probe['obs64_running'] and not probe['health']['has_non_black_frame'])
                 report['probe']=probe
             if name=='verify-ui':
                 text=result.stdout.decode(errors='replace')
