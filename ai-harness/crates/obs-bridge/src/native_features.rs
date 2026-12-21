@@ -1,6 +1,12 @@
 use super::*;
 use std::path::PathBuf;
 
+fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args[key]
+        .as_str()
+        .ok_or_else(|| Error::Invalid(format!("{key} must be a string")))
+}
+
 struct HotkeyBinding {
     id: ffi::obs_hotkey_id,
     data: Box<HotkeyData>,
@@ -63,6 +69,14 @@ impl Default for NativeFeatures {
 
 impl LibObsBackend {
     pub(super) fn native_capabilities(&self) -> Value {
+        if let Some(value) = self.capability_cache.borrow().as_ref() {
+            return value.clone();
+        }
+        let value = self.enumerate_capabilities();
+        *self.capability_cache.borrow_mut() = Some(value.clone());
+        value
+    }
+    fn enumerate_capabilities(&self) -> Value {
         type Enum = Option<unsafe extern "C" fn(usize, *mut *const std::ffi::c_char) -> bool>;
         fn enumerate(f: Enum) -> Vec<String> {
             let mut out = vec![];
@@ -80,7 +94,7 @@ impl LibObsBackend {
             out
         }
         let api = &self.lib.optional;
-        json!({"source_types":enumerate(api.obs_enum_source_types),"input_types":enumerate(api.obs_enum_input_types),"filter_types":enumerate(api.obs_enum_filter_types),"transition_types":enumerate(api.obs_enum_transition_types),"encoder_types":enumerate(api.obs_enum_encoder_types),"output_types":enumerate(api.obs_enum_output_types),"service_types":enumerate(api.obs_enum_service_types),"available":true,"simulated":false,"module_failures":self.module_failures})
+        json!({"source_types":enumerate(api.obs_enum_source_types),"input_types":enumerate(api.obs_enum_input_types),"filter_types":enumerate(api.obs_enum_filter_types),"transition_types":enumerate(api.obs_enum_transition_types),"encoder_types":enumerate(api.obs_enum_encoder_types),"output_types":enumerate(api.obs_enum_output_types),"service_types":enumerate(api.obs_enum_service_types),"available":true,"simulated":false,"module_failures":self.module_failures,"deferred_modules":*self.deferred_modules.borrow()})
     }
     fn scene_source(&self, id: &str) -> Result<*mut ffi::obs_source_t> {
         self.scenes
@@ -89,6 +103,15 @@ impl LibObsBackend {
             .ok_or_else(|| Error::NotFound(id.into()))
     }
     pub(super) fn resolve_encoder(&self, id: &str) -> Result<String> {
+        if id.starts_with("amd_amf") || id.ends_with("_amf") {
+            self.ensure_module("enc-amf")?;
+        }
+        if id.contains("nvenc") {
+            self.ensure_module("obs-nvenc")?;
+        }
+        if id.contains("qsv") {
+            self.ensure_module("obs-qsv11")?;
+        }
         let caps = self.native_capabilities();
         let available = caps["encoder_types"].as_array().unwrap();
         let candidates: &[&str] = match id {
@@ -146,11 +169,20 @@ impl LibObsBackend {
             [config.output_width, config.output_height],
             config.fps_num / config.fps_den,
         );
+        unsafe {
+            (optional!(self.lib, obs_set_video_levels))(300., 1000.);
+        }
         self.features.video_configured = true;
         self.features.video = config;
         Ok(())
     }
     fn make_output(&self, id: &str, settings: Value, encoded: bool) -> Result<Output> {
+        if encoded {
+            self.ensure_module("obs-ffmpeg")?;
+        }
+        if id == "whip_output" {
+            self.ensure_module("obs-webrtc")?;
+        }
         let audio_id = if id == "whip_output" {
             "ffmpeg_opus"
         } else {
@@ -311,13 +343,14 @@ impl LibObsBackend {
         })
     }
     fn update_droidcam_native(&self, args: &Value) -> Result<Value> {
-        let source = self.source(args["source_id"].as_str().unwrap())?;
+        let source = self.source(required_str(args, "source_id")?)?;
         let get = optional!(self.lib, obs_properties_get);
         let click = optional!(self.lib, obs_property_button_clicked);
         let modified = optional!(self.lib, obs_property_modified);
         let destroy = optional!(self.lib, obs_properties_destroy);
         let update = optional!(self.lib, obs_source_update);
         let props = unsafe { (optional!(self.lib, obs_source_properties))(source) };
+        let _properties = Owned::new(props, destroy);
         if props.is_null() {
             return Err(Error::Native("DroidCam properties unavailable".into()));
         }
@@ -363,12 +396,10 @@ impl LibObsBackend {
                 if actual.is_null() {
                     return Err(Error::Native("DroidCam settings unavailable".into()));
                 }
+                let _settings = Owned::new(actual, self.lib.obs_data_release);
                 let key = c("activated")?;
                 let active =
                     unsafe { (optional!(self.lib, obs_data_get_bool))(actual, key.as_ptr()) };
-                unsafe {
-                    (self.lib.obs_data_release)(actual);
-                }
                 if !active {
                     return Err(Error::Native(
                         "DroidCam could not activate the selected device".into(),
@@ -377,9 +408,6 @@ impl LibObsBackend {
             }
             Ok(json!({"activated":activated}))
         })();
-        unsafe {
-            destroy(props);
-        }
         result
     }
     fn refresh_browser_native(&self, source: *mut ffi::obs_source_t) -> Result<()> {
@@ -387,6 +415,7 @@ impl LibObsBackend {
         let click = optional!(self.lib, obs_property_button_clicked);
         let destroy = optional!(self.lib, obs_properties_destroy);
         let props = unsafe { (optional!(self.lib, obs_source_properties))(source) };
+        let _properties = Owned::new(props, destroy);
         if props.is_null() {
             return Err(Error::Native("Browser properties unavailable".into()));
         }
@@ -401,9 +430,6 @@ impl LibObsBackend {
                 refreshed = true;
                 break;
             }
-        }
-        unsafe {
-            destroy(props);
         }
         if refreshed {
             Ok(())
@@ -427,7 +453,7 @@ impl LibObsBackend {
                 Ok(args.clone())
             }
             "update_source_settings" => {
-                let source = self.source(args["source_id"].as_str().unwrap())?;
+                let source = self.source(required_str(args, "source_id")?)?;
                 let data = Data::new(&self.lib, &args["settings"])?;
                 unsafe {
                     (optional!(self.lib, obs_source_update))(source, data.raw);
@@ -438,7 +464,7 @@ impl LibObsBackend {
                 Ok(json!({}))
             }
             "set_scene_item_state" => {
-                let id = args["item_id"].as_str().unwrap();
+                let id = required_str(args, "item_id")?;
                 let raw = *self
                     .items
                     .get(id)
@@ -467,7 +493,7 @@ impl LibObsBackend {
                 Ok(json!({}))
             }
             "manage_filter" => {
-                let id = args["source_id"].as_str().unwrap();
+                let id = required_str(args, "source_id")?;
                 let source = self.source(id)?;
                 let filter: FilterSpec = serde_json::from_value(args["filter"].clone())?;
                 if args["action"] == "add" {
@@ -502,7 +528,7 @@ impl LibObsBackend {
                 result
             }
             "set_audio_mixer" => {
-                let id = args["source_id"].as_str().unwrap();
+                let id = required_str(args, "source_id")?;
                 let source = self.source(id)?;
                 let patch: AudioMixerPatch = serde_json::from_value(args["patch"].clone())?;
                 let flags = if patch.mono.is_some() {
@@ -558,13 +584,13 @@ impl LibObsBackend {
                 Ok(json!({}))
             }
             "create_group" => {
-                let scene_id = args["scene_id"].as_str().unwrap();
+                let scene_id = required_str(args, "scene_id")?;
                 let scene = *self
                     .scenes
                     .get(scene_id)
                     .ok_or_else(|| Error::NotFound(scene_id.into()))?;
                 let add = optional!(self.lib, obs_sceneitem_group_add_item);
-                let name = c(args["group_name"].as_str().unwrap())?;
+                let name = c(required_str(args, "group_name")?)?;
                 let items: Vec<SceneItem> = serde_json::from_value(args["items"].clone())?;
                 let raws = items
                     .iter()
@@ -587,9 +613,9 @@ impl LibObsBackend {
                     ))(group))
                 };
                 self.sources
-                    .insert(args["group_id"].as_str().unwrap().into(), source);
+                    .insert(required_str(args, "group_id")?.into(), source);
                 self.items
-                    .insert(args["item_id"].as_str().unwrap().into(), group);
+                    .insert(required_str(args, "item_id")?.into(), group);
                 for item in &raws {
                     unsafe {
                         add(group, *item);
@@ -603,7 +629,7 @@ impl LibObsBackend {
                 Ok(json!({"group_transform":self.item_transform(group)?,"members":members}))
             }
             "set_transition" => {
-                let id = c(args["kind"].as_str().unwrap())?;
+                let id = c(required_str(args, "kind")?)?;
                 let name = c("LogicCut Transition")?;
                 let settings = Data::new(&self.lib, &args["settings"])?;
                 let set = optional!(self.lib, obs_transition_set);
@@ -636,7 +662,7 @@ impl LibObsBackend {
                 Ok(json!({}))
             }
             "transition_to_program" => {
-                let id = args["scene_id"].as_str().unwrap();
+                let id = required_str(args, "scene_id")?;
                 let source = self.scene_source(id)?;
                 if self.features.transition.is_null() {
                     self.feature_operation(
@@ -663,7 +689,7 @@ impl LibObsBackend {
                 Ok(json!({}))
             }
             "configure_stream" => {
-                let service = match args["protocol"].as_str().unwrap() {
+                let service = match required_str(args, "protocol")? {
                     "whip" => "whip_custom",
                     _ => "rtmp_custom",
                 };
@@ -767,7 +793,7 @@ impl LibObsBackend {
             "stop_replay_buffer" => self.stop_feature_output("replay_buffer"),
             "import_scene_collection" => self.import_native(args),
             "set_hotkey" => {
-                let action = args["action"].as_str().unwrap();
+                let action = required_str(args, "action")?;
                 let keys: Vec<String> = serde_json::from_value(args["keys"].clone())?;
                 let load = optional!(self.lib, obs_hotkey_load_bindings);
                 let from = optional!(self.lib, obs_key_from_name);
@@ -796,9 +822,13 @@ impl LibObsBackend {
                         key,
                     });
                 }
+                // Resolve removal before releasing callback storage. A missing
+                // optional symbol must never leave OBS pointing at a freed Box.
+                let unregister = optional!(self.lib, obs_hotkey_unregister);
+                let register = optional!(self.lib, obs_hotkey_register_frontend);
                 if let Some(old) = self.features.hotkeys.remove(action) {
                     unsafe {
-                        (optional!(self.lib, obs_hotkey_unregister))(old.id);
+                        unregister(old.id);
                     }
                 }
                 let name = c(&format!("logiccut.{action}"))?;
@@ -807,7 +837,7 @@ impl LibObsBackend {
                     queue: self.features.hotkey_queue.clone(),
                 });
                 let id = unsafe {
-                    (optional!(self.lib, obs_hotkey_register_frontend))(
+                    register(
                         name.as_ptr(),
                         name.as_ptr(),
                         Some(hotkey),
@@ -879,6 +909,33 @@ impl LibObsBackend {
         let find = optional!(self.lib, obs_scene_find_source_recursive);
         let array = optional!(self.lib, obs_data_get_array);
         let release = optional!(self.lib, obs_data_array_release);
+        let scenes: Vec<SceneInfo> = serde_json::from_value(args["scenes"].clone())?;
+        let mut raw = args["collection"].clone();
+        let mut sources = raw["sources"]
+            .as_array()
+            .ok_or_else(|| Error::Invalid("Collection requires a sources array".into()))?
+            .clone();
+        sources.extend(raw["groups"].as_array().into_iter().flatten().cloned());
+        for (k, v) in raw
+            .as_object()
+            .ok_or_else(|| Error::Invalid("Collection must be an object".into()))?
+        {
+            if (k.starts_with("AuxAudioDevice") || k.starts_with("DesktopAudioDevice"))
+                && v.is_object()
+            {
+                sources.push(v.clone());
+            }
+        }
+        raw["sources"] = json!(sources);
+        for source in &sources {
+            if let Some(id) = source["id"].as_str() {
+                if let Some(module) = module_for_source(id) {
+                    self.ensure_module(module)?;
+                }
+            }
+        }
+        let data = Data::new(&self.lib, &raw)?;
+        let key = c("sources")?;
         unsafe {
             (self.lib.obs_set_output_source)(0, ptr::null_mut());
         }
@@ -905,19 +962,6 @@ impl LibObsBackend {
                 (self.lib.obs_source_release)(source);
             }
         }
-        let mut raw = args["collection"].clone();
-        let mut sources = raw["sources"].as_array().unwrap().clone();
-        sources.extend(raw["groups"].as_array().into_iter().flatten().cloned());
-        for (k, v) in raw.as_object().unwrap() {
-            if (k.starts_with("AuxAudioDevice") || k.starts_with("DesktopAudioDevice"))
-                && v.is_object()
-            {
-                sources.push(v.clone());
-            }
-        }
-        raw["sources"] = json!(sources);
-        let data = Data::new(&self.lib, &raw)?;
-        let key = c("sources")?;
         let mut retained: Vec<*mut ffi::obs_source_t> = vec![];
         struct ImportRefs {
             get: unsafe extern "C" fn(*mut ffi::obs_source_t) -> *mut ffi::obs_source_t,
@@ -942,7 +986,6 @@ impl LibObsBackend {
             release(a);
         }
         drop(data);
-        let scenes: Vec<SceneInfo> = serde_json::from_value(args["scenes"].clone())?;
         // obs_load_sources retains references only through scene relationships. Resolve
         // and retain all handles while callbacks are active (see callback below).
         let result = (|| {
@@ -959,7 +1002,13 @@ impl LibObsBackend {
                     }
                     return Err(Error::Native("Imported source is not a scene".into()));
                 }
-                self.scenes.insert(scene.id.clone(), raw_scene);
+                // obs_scene_from_source borrows; the get-by-name reference is
+                // transferred into scenes and released with obs_scene_release.
+                if let Some(previous) = self.scenes.insert(scene.id.clone(), raw_scene) {
+                    unsafe {
+                        (self.lib.obs_scene_release)(previous);
+                    }
+                }
                 for item in items_ref(&scene.items) {
                     let name = c(&item.source.name)?;
                     let source = unsafe { get(name.as_ptr()) };
@@ -1092,5 +1141,20 @@ impl LibObsBackend {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod phase5_tests {
+    use super::*;
+    #[test]
+    fn missing_or_wrong_native_feature_arguments_report_errors() {
+        for args in [Value::Null, json!({}), json!({"source_id":17})] {
+            assert!(required_str(&args, "source_id").is_err());
+        }
+        assert_eq!(
+            required_str(&json!({"source_id":"camera"}), "source_id").unwrap(),
+            "camera"
+        );
     }
 }

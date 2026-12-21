@@ -120,7 +120,7 @@ const state={scene:0,playing:true,recording:false,safe:false,scopes:false,wavefo
  {id:'scene-4',name:'Intro Slate',sources:[source('slate','Episode title','text',[],true,[500,380,1000,240]),source('slate-bg','Blueprint backdrop','color')]}]};
 const audioNames=['Shure MV7+','Desktop','Full Mix','Spare','Spare','Spare'];
 let queue=Promise.resolve(),toastTimer,lastFrame=performance.now(),meterClock=0,scopeClock=0,paletteIndex=0,filteredCommands=[],returnFocus=null;
-const current=()=>state.scenes[state.scene],timecode=seconds=>{const f=Math.floor(seconds*30);return[Math.floor(f/108000),Math.floor(f/1800)%60,Math.floor(f/30)%60,f%30].map(n=>String(n).padStart(2,'0')).join(':')};
+const current=()=>state.scenes[state.scene]||{name:'No scene selected',sources:[]},timecode=seconds=>{const f=Math.floor(seconds*30);return[Math.floor(f/108000),Math.floor(f/1800)%60,Math.floor(f/30)%60,f%30].map(n=>String(n).padStart(2,'0')).join(':')};
 function toast(value){$('toast').textContent=value;$('toast').classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('toast').classList.remove('show'),2400)}
 function setPanel(which,open){state[which+'Open']=open;const id={left:'deck',right:'inspector',timeline:'timeline'}[which];$(id).hidden=!open;$(which==='timeline'?'app':'workspace').classList.toggle(which==='timeline'?'timeline-open':which+'-open',open);const trigger=$({left:'deckToggle',right:'inspectorToggle',timeline:'timelineToggle'}[which]);trigger.setAttribute('aria-expanded',String(open));trigger.setAttribute('aria-pressed',String(open));if(!open&&$(id).contains(document.activeElement))trigger.focus();requestAnimationFrame(fitCanvas)}
 function setTab(name){state.tab=name;document.querySelectorAll('[data-tab]').forEach(b=>{const active=b.dataset.tab===name;b.setAttribute('aria-selected',String(active));b.tabIndex=active?0:-1;$(b.dataset.tab+'Panel').hidden=!active});if(name==='color')drawMiniScopes();if(name==='qc')renderQC()}
@@ -177,7 +177,7 @@ function drawMiniScopes(){if(!ctx)return;sampleCtx.clearRect(0,0,96,54);if(!$('l
 function updateMeters(t){if(nativeInvoke&&state.liveFrame){document.querySelectorAll('.audio-track').forEach((row,i)=>{const level=state.liveFrame.audio_levels_db[i];row.querySelector('.meter i').style.width=level?.available?Math.max(0,Math.min(100,(level.db+96)/96*100))+'%':'0%';row.querySelector('.db').textContent=level?.available?level.db.toFixed(0)+' dB':'—'});return;}const audio=current().sources[0]||{tracks:[],filters:[]};document.querySelectorAll('.audio-track').forEach((row,i)=>{const on=audio.tracks.includes(i+1),level=on&&(state.playing||state.recording)?Math.max(.04,.45+.2*Math.sin(t*3+i*1.8)+.1*Math.sin(t*7+i)):.01;row.querySelector('.meter i').style.width=level*100+'%';row.querySelector('.db').textContent=on?'−'+Math.round(12+(1-level)*30)+' dB':'−∞ dB'});document.querySelectorAll('#audioLanes canvas').forEach((wave,i)=>{const w=wave.getContext('2d');w.clearRect(0,0,700,26);w.strokeStyle=state.theme==='dark'?'#9faab76b':'#626d7c75';w.beginPath();for(let x=0;x<700;x+=3){const a=(Math.sin(x*.19+i)*Math.sin(x*.038+i)*7+Math.sin(x*.67)*3)*(audio.tracks.includes(i+1)?1:.1);w.moveTo(x,13-a);w.lineTo(x,13+a)}w.stroke()})}
 function fitCanvas(){const stage=$('stage'),style=getComputedStyle(stage),w=stage.clientWidth-parseFloat(style.paddingLeft)-parseFloat(style.paddingRight),h=stage.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom),width=Math.max(16,Math.min(w,h*16/9,1160));$('canvasShell').style.width=width+'px';$('canvasShell').style.height=width*9/16+'px'}
 new ResizeObserver(fitCanvas).observe($('stage'));
-function frame(now){const dt=Math.min((now-lastFrame)/1000,.1);lastFrame=now;if(state.playing)state.elapsed+=dt;if(state.recording)state.recElapsed+=dt;if(now-meterClock>100){meterClock=now;if(state.playing&&!reduced.matches)draw(state.elapsed);updateMeters(state.elapsed);$('timecode').textContent=timecode(state.recording?state.recElapsed:state.elapsed);if(state.recording)renderRecord()}if(now-scopeClock>750){scopeClock=now;if(state.rightOpen&&state.tab==='color')drawMiniScopes()}requestAnimationFrame(frame)}
+function frame(now){if(document.hidden)return;const dt=Math.min((now-lastFrame)/1000,.1);lastFrame=now;if(state.playing)state.elapsed+=dt;if(state.recording)state.recElapsed+=dt;if(now-meterClock>100){meterClock=now;tickLivePreview();if(state.playing&&!reduced.matches)draw(state.elapsed);updateMeters(state.elapsed);$('timecode').textContent=timecode(state.recording?state.recElapsed:state.elapsed);if(state.recording)renderRecord()}if(now-scopeClock>750){scopeClock=now;if(state.rightOpen&&state.tab==='color')drawMiniScopes()}requestAnimationFrame(frame)}
 let drag=null;function pointerPosition(e){const r=canvas.getBoundingClientRect();return[(e.clientX-r.left)/r.width*1920,(e.clientY-r.top)/r.height*1080]}
 canvas.addEventListener('pointerdown',e=>{const[x,y]=pointerPosition(e),s=[...current().sources].reverse().find(s=>s.visible&&s.kind!=='color'&&x>=s.box[0]&&x<=s.box[0]+s.box[2]&&y>=s.box[1]&&y<=s.box[1]+s.box[3]);state.selectedSource=s?s.id:null;if(s){drag={s,offset:[x-s.box[0],y-s.box[1]],before:[...s.box]};canvas.setPointerCapture(e.pointerId)}draw(state.elapsed)});
 canvas.addEventListener('pointermove',e=>{if(!drag)return;const[x,y]=pointerPosition(e),s=drag.s;s.box[0]=Math.max(0,Math.min(1920-s.box[2],x-drag.offset[0]));s.box[1]=Math.max(0,Math.min(1080-s.box[3],y-drag.offset[1]));s.pos=s.box.slice(0,2);if(s.kind==='droid_cam')state.pip=[...s.pos];draw(state.elapsed)});
@@ -211,7 +211,7 @@ $('shortcutHint').textContent=/Mac|iPhone|iPad/.test(navigator.platform)?'⌘ K'
 buildLanes();renderDeck();renderMarkers();renderRecord();renderQC();fitCanvas();draw(0);drawMiniScopes();
 
 // Tauri is optional. File/browser mode retains the original local simulation.
-let nativeReady=Promise.resolve(),nativeTimer=null,nativeUnlisten=null,nativeClosed=false;
+let nativeReady=Promise.resolve(),nativeTimer=null,nativeUnlisten=null,nativeClosed=false,nativePolling=false;
 const nativeCards=new Map();
 function nativeCard(card){
  let item=nativeCards.get(card.id);
@@ -270,12 +270,15 @@ function nativePrompt(value){
  });
 }
 async function pollNative(){
- if(nativeClosed)return;
- try{if(!document.hidden){const frame=await nativeInvoke('studio_live_preview_frame');state.liveFrame=frame;applyLivePreview(frame);if(frame.studio&&state.runtime){state.runtime.studio=frame.studio;renderFeatures()}if(frame.scene!==current().name&&!state.busy&&!drag){const index=state.scenes.findIndex(s=>s.name===frame.scene);if(index>=0){state.scene=index;renderDeck()}}
+ nativeTimer=null;
+ if(nativeClosed||document.hidden||nativePolling)return;
+ nativePolling=true;
+ try{if(!document.hidden){const frame=await nativeInvoke('studio_live_preview_frame');state.liveFrame=frame;applyLivePreview(frame);if(frame.studio&&state.runtime){state.runtime.studio={...state.runtime.studio,...frame.studio};renderFeatures()}if(frame.scene!==current().name&&!state.busy&&!drag){const index=state.scenes.findIndex(s=>s.name===frame.scene);if(index>=0){state.scene=index;renderDeck()}}
   if(frame.scene===current().name&&!state.busy&&!drag){const prior=current().sources;current().sources=[...frame.layers].sort((a,b)=>(a.source.settings.studio_index??999)-(b.source.settings.studio_index??999)).map(item=>nativeSource(item,prior.find(s=>s.obsId===item.source.id)));state.recording=!!frame.recording?.active;state.recElapsed=(frame.recording?.duration_ms||0)/1000;renderRecord();draw(state.elapsed)}
   if(state.runtime)state.runtime.handoffs=frame.handoffs;
  }}catch(error){$('aiNote').textContent='Preview unavailable: '+String(error)}
- nativeTimer=setTimeout(pollNative,350);
+ nativePolling=false;
+ if(!nativeClosed&&!document.hidden)nativeTimer=setTimeout(pollNative,350);
 }
 function startNative(){
  if(!nativeInvoke)return;
@@ -291,7 +294,7 @@ function startNative(){
   pollNative();
  })();
  nativeReady.catch(error=>{message('assistant','Studio initialization failed: '+String(error));$('aiNote').textContent=String(error)});
- window.addEventListener('pagehide',()=>{nativeClosed=true;clearTimeout(nativeTimer);nativeUnlisten?.()},{once:true});
+ window.addEventListener('pagehide',()=>{nativeClosed=true;clearTimeout(nativeTimer);nativeTimer=null;nativeUnlisten?.()},{once:true});
 }
 
 </script>
@@ -299,6 +302,7 @@ function startNative(){
 <script src="phase4.js"></script>
 <script>
 const demo=new URLSearchParams(location.search).get('demo');if(demo==='light')setTheme(true);if(demo==='panels'){for(const key of['left','right','timeline'])setPanel(key,true);message('user','Set up a green screen scene with isolated audio.');appendStep('obs_create_scene','Main Cam + Green Screen',{name:current().name},{scene_id:'scene-1',backend:'simulation'},12);appendStep('obs_add_source','Presenter + overhead',{kind:'camera_dshow'},{sources:7,backend:'simulation'},38);appendStep('obs_add_filter','Clean edges',{kind:'chroma_key'},{enabled:true,backend:'simulation'},24);appendStep('obs_set_audio_tracks','Shure MV7+',{tracks:[1,2,3]},{mask:7,backend:'simulation'},8);message('assistant','Scene ready. The camera is keyed, the overhead is in place, and your first three tracks are isolated.');state.markers.push({label:'QC · check title safe',time:22,qc:true},{label:'J / L transition',time:38});renderMarkers()}if(demo==='cmdk')openPalette('scene');
+document.addEventListener('visibilitychange',()=>{if(document.hidden){clearTimeout(nativeTimer);nativeTimer=null;}else{lastFrame=performance.now();requestAnimationFrame(frame);if(nativeInvoke&&!nativeClosed&&!nativeTimer&&!nativePolling)pollNative();}});
 startNative();
 window.studio={getState:()=>JSON.parse(JSON.stringify(state)),submit:submitPrompt,whenIdle:()=>queue,openPalette,setPanel};requestAnimationFrame(frame);
 </script>

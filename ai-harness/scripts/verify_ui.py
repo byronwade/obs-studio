@@ -72,11 +72,47 @@ def verify_jpeg_fallback(browser, errors):
         page.wait_for_function("document.getElementById('livePreviewImg').src.includes('/frame.jpg?t=')")
         page.wait_for_timeout(350)
         assert sum('/frame.jpg?t=' in url for url in requests) >= 2, requests
+        # Phase 5: a short hiccup must retain the decoded image and source URL.
+        source = page.locator("#livePreviewImg").get_attribute("src")
+        page.evaluate("() => {previewFixture.has_non_black_frame=false;applyLivePreview(previewFixture)}")
+        page.wait_for_timeout(1800)
+        assert page.locator("#livePreviewImg").get_attribute("src") == source
+        assert not page.locator("#monitorStatus").is_visible(), "Transient hiccup must retain the last decoded frame"
+        page.wait_for_function("!document.getElementById('monitorStatus').hidden", timeout=5000)
+        assert page.locator("#livePreviewImg").get_attribute("src") == source
+        # Unchanged inventory/status keeps option and camera-button identity.
+        page.evaluate("""() => {
+            const fixture={...previewFixture,connected_cameras:[{device_id:'c922-test',name:'C922'}],droidcam_devices:[]};
+            renderCameraInventory(fixture);window.originalCamera=document.querySelector('#cameraList button');
+            renderCameraInventory(fixture);if(originalCamera!==document.querySelector('#cameraList button'))throw Error('Camera list rebuilt');
+            renderFeatures();window.originalOption=document.querySelector('#previewScene option');
+            renderFeatures();if(originalOption!==document.querySelector('#previewScene option'))throw Error('Scene options rebuilt');
+            fixture.camera_defaults={droidcam:{wifi_ip:'192.168.50.138',app_port:4900}};
+            renderCameraInventory(fixture);
+            if(document.getElementById('cameraWifiPort').value!=='4900')throw Error('Cached inventory hid changed camera settings');
+            openStudioDrawer('monitoringDrawer');
+            const source=document.getElementById('monitorSource');source.value=source.options[1]?.value||source.options[0].value;
+            state.features.monitoring={source:source.value,monitoring:'monitor_only',sync_offset_ms:125};
+            document.getElementById('monitorMode').value='none';source.focus();source.dispatchEvent(new Event('change'));
+            if(document.getElementById('monitorMode').value!=='monitor_only')throw Error('Focused source change did not synchronize mixer');
+        }""")
+        # Visibility detaches the stream and resumes only one connection.
+        page.evaluate("""() => {Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});document.dispatchEvent(new Event('visibilitychange'));}""")
+        assert page.locator("#livePreviewImg").get_attribute("src") is None
+        count = len(requests)
+        page.wait_for_timeout(300)
+        assert len(requests) == count, "Hidden preview must make no requests"
+        page.evaluate("""() => {Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});document.dispatchEvent(new Event('visibilitychange'));}""")
+        page.wait_for_function("document.getElementById('livePreviewImg').src.endsWith('/preview.mjpg')")
         page.evaluate("applyLivePreview({obs_live:false})")
         count = len(requests)
         page.wait_for_timeout(250)
         assert len(requests) == count, "Offline preview must stop JPEG polling"
         assert page.locator("#livePreviewImg").is_hidden()
+        # A valid empty native collection must render an empty deck, not throw.
+        page.evaluate("applyNative({scenes:[],active_scene_index:0,obs_mode:'native',obs_live:false,recording:null})")
+        assert page.locator("#sourceCount").inner_text() == "0"
+        assert page.locator("#activeSceneName").inner_text() == "No scene selected"
     finally:
         context.close()
 
@@ -674,7 +710,7 @@ def verify():
             assert not network, network
             verify_jpeg_fallback(browser, errors)
             assert not errors, errors
-            checks.append("Phase 4.1: OBS conflict subtitle, stalled multipart fallback to decoded JPEG, repeated cache-busted snapshots, immediate overlay removal and polling cleanup")
+            checks.append("Phase 5: OBS conflict subtitle, delayed stalled multipart fallback, complete JPEG snapshots, transient hiccup retention, four-second waiting overlay, stable DOM options, hidden preview disconnect/resume, offline cleanup")
             artifact_bytes = sum(p.stat().st_size for p in output.rglob("*") if p.is_file())
             report["disk"]["artifact_bytes"] = artifact_bytes
             report["disk"]["free_after_bytes"] = shutil.disk_usage("C:/").free

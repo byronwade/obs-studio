@@ -267,13 +267,13 @@ impl ObsSession {
         let mut previous_log_param = std::ptr::null_mut();
         unsafe {
             (library.base_get_log_handler)(&mut previous_log_handler, &mut previous_log_param);
-            (library.base_set_log_handler)(Some(stderr_log), std::ptr::null_mut());
             let locale = CString::new("en-US").unwrap();
             // Isolate plugin persistence from the user's running OBS profile.
             let config =
                 PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/obs-module-config");
             std::fs::create_dir_all(&config).map_err(|e| LoadError::Path(e.to_string()))?;
             let config = CString::new(config.to_string_lossy().replace('\\', "/")).unwrap();
+            (library.base_set_log_handler)(Some(stderr_log), std::ptr::null_mut());
             if !(library.obs_startup)(locale.as_ptr(), config.as_ptr(), std::ptr::null_mut()) {
                 (library.base_set_log_handler)(previous_log_handler, previous_log_param);
                 return Err(LoadError::Startup);
@@ -345,6 +345,9 @@ macro_rules! optional_api {
     }
 }
 optional_api! {
+    fn obs_set_video_levels(f32, f32) -> ();
+    fn obs_get_video_sdr_white_level() -> f32;
+    fn obs_get_video_hdr_nominal_peak_level() -> f32;
     fn obs_add_raw_video_callback(*const video_scale_info, Option<unsafe extern "C" fn(*mut c_void, *mut video_data)>, *mut c_void) -> ();
     fn obs_remove_raw_video_callback(Option<unsafe extern "C" fn(*mut c_void, *mut video_data)>, *mut c_void) -> ();
     fn video_output_connect(*mut video_t, *const video_scale_info, Option<unsafe extern "C" fn(*mut c_void, *mut video_data)>, *mut c_void) -> bool;

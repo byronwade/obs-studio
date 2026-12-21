@@ -23,6 +23,13 @@ jsonschema = { version = "0.37", default-features = false }
 debug = false
 incremental = false
 
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
 [profile.dev.package."*"]
 debug = false
 

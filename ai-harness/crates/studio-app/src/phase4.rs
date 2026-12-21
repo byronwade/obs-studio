@@ -18,6 +18,30 @@ pub(super) struct DroidcamProbe {
     target: Option<ProbeTarget>,
     last_check: Option<Instant>,
     last_retry: Instant,
+    disconnected_since: Instant,
+    last_received: Option<Instant>,
+    retry_delay: Duration,
+}
+
+impl DroidcamProbe {
+    fn observe(&mut self, now: Instant, width: u64, age: Option<Duration>) -> bool {
+        if width > 0 || age.is_some_and(|age| age < Duration::from_secs(6)) {
+            self.disconnected_since = now;
+            self.last_received = Some(now);
+            self.last_retry = now;
+            self.retry_delay = Duration::from_secs(3);
+            return false;
+        }
+        now.duration_since(self.disconnected_since) > Duration::from_secs(6)
+    }
+    fn retry_due(&mut self, now: Instant) -> bool {
+        if now.duration_since(self.last_retry) < self.retry_delay {
+            return false;
+        }
+        self.last_retry = now;
+        self.retry_delay = (self.retry_delay * 2).min(Duration::from_secs(20));
+        true
+    }
 }
 
 fn tcp_reachable(address: &SocketAddr) -> bool {
@@ -201,6 +225,12 @@ pub(super) fn decorate_camera_status(live: &mut Value) {
     });
 }
 
+fn camera_needs_fit(width: u64, height: u64, previous: &Value) -> bool {
+    width > 0
+        && height > 0
+        && (previous[0].as_u64() != Some(width) || previous[1].as_u64() != Some(height))
+}
+
 fn fit_camera(
     c: &mut ObsController<Backend>,
     scene: &str,
@@ -249,6 +279,9 @@ impl Inner {
             target: None,
             last_check: None,
             last_retry: Instant::now(),
+            disconnected_since: Instant::now(),
+            last_received: None,
+            retry_delay: Duration::from_secs(3),
         });
         self.refresh_reachability(true);
         self.preview_server = Some(preview_server::PreviewServer::start(
@@ -282,37 +315,117 @@ impl Inner {
         })
     }
 
+    fn droidcam_signal(&self) -> (u64, Option<Duration>) {
+        // Hidden DroidCam sources can retain the single-client phone socket.
+        // Protect every live source, regardless of the selected program camera.
+        let width = match self.server.controller.backend() {
+            Backend::Native(b) => self
+                .server
+                .controller
+                .list_scenes()
+                .iter()
+                .flat_map(|s| &s.items)
+                .filter(|i| i.source.kind == SourceKind::DroidCam)
+                .filter_map(|i| {
+                    b.camera_status(&i.source.id)
+                        .ok()
+                        .and_then(|v| v["width"].as_u64())
+                })
+                .max()
+                .unwrap_or(0),
+            _ => 0,
+        };
+        // Composite OBS frames keep ticking while a phone is absent. Only treat
+        // them as source frames when the DroidCam source has real dimensions.
+        let age = if width > 0 {
+            self.preview_server.as_ref().and_then(|p| p.frame_age())
+        } else {
+            None
+        };
+        (width, age)
+    }
     pub(super) fn poll_droidcam(&mut self) {
-        self.refresh_reachability(false);
-        let target = self.droidcam_target();
-        let live = self.live_status();
-        if let (Some(probed), Some(probe)) = (target, &mut self.droidcam_probe) {
-            if live["has_non_black_frame"] != true
-                && probe.last_retry.elapsed() >= Duration::from_secs(3)
-            {
-                probe.last_retry = Instant::now();
-                match self.server.controller.backend_mut().feature(
-                    "phase4_activate_droidcam",
-                    &json!({"source_id":probed.source_id,"activate":true}),
+        if self.runtime.obs_mode != "native" {
+            return;
+        }
+        // Capture sources can report 0x0 until their first native frame. Fit once
+        // the real dimensions arrive, rather than retaining a zero-size matrix.
+        if let (Backend::Native(b), Some(id)) = (
+            self.server.controller.backend(),
+            self.active_camera["source_id"].as_str(),
+        ) {
+            if let Ok(status) = b.camera_status(id) {
+                let size = json!([status["width"], status["height"]]);
+                if camera_needs_fit(
+                    status["width"].as_u64().unwrap_or(0),
+                    status["height"].as_u64().unwrap_or(0),
+                    &self.active_camera["fitted_size"],
                 ) {
-                    Ok(report) => self.camera_inventory["droidcam_activation"] = report,
-                    Err(error) => {
-                        self.camera_inventory["droidcam_activation"] =
-                            json!({"error":error.to_string()})
+                    if let Some(scene) = self.server.controller.list_scenes().get(self.active) {
+                        if let Some(item) = scene.items.iter().find(|item| item.source.id == id) {
+                            match fit_camera(
+                                &mut self.server.controller,
+                                &scene.id,
+                                item,
+                                item.transform.visible,
+                            ) {
+                                Ok(()) => {
+                                    self.active_camera["fitted_size"] = size;
+                                }
+                                Err(error) => {
+                                    self.camera_inventory["camera_fit_error"] = json!(error);
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+        let target = self.droidcam_target();
+        self.refresh_reachability(false);
+        let (width, age) = self.droidcam_signal();
+        let now = Instant::now();
+        if let (Some(target), Some(probe)) = (target, &mut self.droidcam_probe) {
+            if probe.observe(now, width, age) && probe.retry_due(now) {
+                let result = self.server.controller.backend_mut().feature(
+                    "phase4_activate_droidcam",
+                    &json!({"source_id":target.source_id,"activate":true}),
+                );
+                self.camera_inventory["droidcam_activation"] = match result {
+                    Ok(v) => v,
+                    Err(e) => json!({"error":e.to_string()}),
+                };
+            }
+        }
         self.live_status();
     }
-
     pub(super) fn refresh_reachability(&mut self, force: bool) {
         if self.runtime.obs_mode != "native" {
             return;
         }
-        // Probe the phone even while a different camera is selected, so diagnostics
-        // describe TCP availability independently of exclusive video ownership.
+        let (width, age) = self.droidcam_signal();
+        let now = Instant::now();
+        let Some(probe) = &mut self.droidcam_probe else {
+            return;
+        };
+        // Even explicit refresh must not steal the iOS single-client connection.
+        let disconnected = probe.observe(now, width, age);
+        if !disconnected
+            && (width > 0
+                || age.is_some()
+                || probe
+                    .last_received
+                    .is_some_and(|t| now.duration_since(t) < Duration::from_secs(6)))
+        {
+            self.droidcam_reachable = true;
+            return;
+        }
         let settings = &self.camera_defaults["droidcam"];
+        // No background probes to an unselected phone. USB uses device discovery.
+        if !force && (self.active_camera["kind"] != "droidcam_obs" || settings["cur_dev_type"] == 3)
+        {
+            return;
+        }
         let target = settings["wifi_ip"]
             .as_str()
             .and_then(|ip| ip.parse().ok())
@@ -325,14 +438,12 @@ impl Inner {
                 source_id: String::new(),
                 address: SocketAddr::new(ip, port),
             });
-        let Some(probe) = &mut self.droidcam_probe else {
-            return;
-        };
         if !force
-            && probe.target == target
-            && probe
-                .last_check
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+            && (now.duration_since(probe.disconnected_since) <= Duration::from_secs(6)
+                || (probe.target == target
+                    && probe
+                        .last_check
+                        .is_some_and(|t| t.elapsed() < probe.retry_delay)))
         {
             return;
         }
@@ -340,7 +451,7 @@ impl Inner {
         self.obs64_running = obs_process_running();
         self.runtime.obs_running = self.obs64_running;
         probe.target = target;
-        probe.last_check = Some(Instant::now());
+        probe.last_check = Some(now);
     }
     pub(super) fn live_status(&self) -> Value {
         let mut live = self.camera_inventory.clone();
@@ -376,6 +487,19 @@ impl Inner {
                 "non_black_frames",
                 "has_non_black_frame",
                 "fps",
+                "frame_age_ms",
+                "jpeg_seq",
+                "encoded_frames",
+                "avg_encode_ms",
+                "p95_encode_ms",
+                "encode_errors",
+                "active_clients",
+                "avg_callback_us",
+                "max_callback_us",
+                "raw_layout",
+                "raw_format",
+                "raw_width",
+                "raw_height",
             ] {
                 live[key] = h[key].clone();
             }
@@ -397,6 +521,9 @@ impl Inner {
                 "Camera discovery requires live OBS; offline mode has no detected devices".into(),
             );
         }
+        if !refresh && self.camera_inventory["connected_cameras"].is_array() {
+            return Ok(self.live_status());
+        }
         if refresh {
             if let Some(item) = self
                 .server
@@ -407,11 +534,18 @@ impl Inner {
                 .find(|i| i.source.kind == SourceKind::DroidCam)
             {
                 let id = item.source.id.clone();
-                self.server
-                    .controller
-                    .backend_mut()
-                    .feature("phase4_refresh_droidcam", &json!({"source_id":id}))
-                    .map_err(|e| e.to_string())?;
+                let (width, _) = self.droidcam_signal();
+                let grace = self
+                    .droidcam_probe
+                    .as_ref()
+                    .is_some_and(|p| p.disconnected_since.elapsed() <= Duration::from_secs(6));
+                if width == 0 && !grace {
+                    self.server
+                        .controller
+                        .backend_mut()
+                        .feature("phase4_refresh_droidcam", &json!({"source_id":id}))
+                        .map_err(|e| e.to_string())?;
+                }
             }
         }
         self.camera_inventory = self
@@ -437,7 +571,13 @@ impl Inner {
         if !found {
             return Err("Camera is no longer in the detected device list; refresh devices".into());
         }
-        let scene = self.server.controller.list_scenes()[self.active].clone();
+        let scene = self
+            .server
+            .controller
+            .list_scenes()
+            .get(self.active)
+            .cloned()
+            .ok_or("Create or select a scene before connecting a camera")?;
         let existing = scene
             .items
             .iter()
@@ -468,7 +608,7 @@ impl Inner {
                     .ok_or("No display is available for capture; refresh devices")?;
                 // Windows Graphics Capture handles HDR displays where DXGI
                 // duplication can return DXGI_ERROR_UNSUPPORTED.
-                json!({"monitor_id":monitor["device_id"],"capture_cursor":true,"method":2,"force_sdr":true})
+                json!({"monitor_id":monitor["device_id"],"capture_cursor":true,"method":2,"force_sdr":false})
             } else {
                 // Use the actual enumerated identifier; a saved identifier may be stale.
                 let mut defaults = self.camera_defaults["directshow"].clone();
@@ -531,7 +671,7 @@ impl Inner {
                 )
                 .map_err(|e| e.to_string())?;
         }
-        if droid {
+        if droid && self.droidcam_signal().0 == 0 {
             self.camera_defaults["droidcam"]["activated"] = json!(true);
             self.server
                 .controller
@@ -588,7 +728,13 @@ impl Inner {
                 .ok_or("Invalid USB device identifier")?
                 .into()
         };
-        let scene = self.server.controller.list_scenes()[self.active].clone();
+        let scene = self
+            .server
+            .controller
+            .list_scenes()
+            .get(self.active)
+            .cloned()
+            .ok_or("Create or select a scene before connecting a camera")?;
         let item = scene
             .items
             .iter()
@@ -840,6 +986,13 @@ pub fn probe_live() -> StudioResult<Value> {
                 break frame;
             }
             if Instant::now() >= deadline {
+                if let Ok(snapshot) = get(url, "/frame.jpg?diagnostic") {
+                    if let Some(offset) = snapshot.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                            .join("../../target/phase5-display-diagnostic.jpg");
+                        let _ = std::fs::write(path, &snapshot[offset + 4..]);
+                    }
+                }
                 return Err(format!(
                     "Display Capture produced no live non-black video: {frame}"
                 ));
@@ -883,6 +1036,94 @@ mod tests {
     use super::*;
 
     #[test]
+    fn warmup_fit_preserves_an_explicitly_hidden_camera() {
+        let mut c = ObsController::new(Backend::Mock(MockBackend::default()));
+        let scene = c.create_scene("Program").unwrap();
+        let mut item = c
+            .add_source(
+                &scene.id,
+                "Hidden camera",
+                SourceKind::CameraDshow,
+                json!({}),
+            )
+            .unwrap();
+        item.transform.visible = false;
+        fit_camera(&mut c, &scene.id, &item, item.transform.visible).unwrap();
+        assert!(!c.list_scenes()[0].items[0].transform.visible);
+    }
+
+    #[test]
+    fn capture_fit_waits_for_real_size_and_refits_only_on_resolution_changes() {
+        let mut prior = Value::Null;
+        let mut applied = vec![];
+        for (w, h) in [
+            (0, 0),
+            (0, 1440),
+            (2560, 1440),
+            (2560, 1440),
+            (1920, 1080),
+            (0, 0),
+            (1920, 1080),
+        ] {
+            if camera_needs_fit(w, h, &prior) {
+                prior = json!([w, h]);
+                applied.push((w, h));
+            }
+        }
+        assert_eq!(applied, vec![(2560, 1440), (1920, 1080)]);
+    }
+
+    #[test]
+    fn active_stream_and_transient_hiccups_never_probe_or_reconnect() {
+        let start = Instant::now();
+        let mut p = DroidcamProbe {
+            target: None,
+            last_check: None,
+            last_retry: start,
+            disconnected_since: start,
+            last_received: None,
+            retry_delay: Duration::from_secs(3),
+        };
+        for second in 0..100 {
+            assert!(!p.observe(start + Duration::from_secs(second), 1920, None));
+        }
+        for second in 100..106 {
+            assert!(!p.observe(
+                start + Duration::from_secs(second),
+                0,
+                Some(Duration::from_secs(2))
+            ));
+        }
+        assert_eq!(p.retry_delay, Duration::from_secs(3));
+        assert!(!p.observe(start + Duration::from_secs(107), 0, None));
+        assert!(!p.observe(start + Duration::from_secs(108), 0, None));
+    }
+    #[test]
+    fn genuine_disconnect_retries_with_capped_exponential_backoff() {
+        let start = Instant::now();
+        let mut p = DroidcamProbe {
+            target: None,
+            last_check: None,
+            last_retry: start,
+            disconnected_since: start,
+            last_received: None,
+            retry_delay: Duration::from_secs(3),
+        };
+        assert!(!p.observe(start + Duration::from_secs(6), 0, None));
+        let mut now = start + Duration::from_secs(7);
+        assert!(p.observe(now, 0, None));
+        assert!(p.retry_due(now));
+        for delay in [6, 12, 20, 20] {
+            assert_eq!(p.retry_delay, Duration::from_secs(delay));
+            assert!(!p.retry_due(now + Duration::from_secs(delay - 1)));
+            now += Duration::from_secs(delay);
+            assert!(p.retry_due(now));
+        }
+        assert!(!p.observe(now, 0, Some(Duration::ZERO)));
+        assert_eq!(p.retry_delay, Duration::from_secs(3));
+    }
+
+    #[test]
     fn reachability_is_immediate_and_tracks_a_closed_listener() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -907,6 +1148,9 @@ mod tests {
                     target: None,
                     last_check: None,
                     last_retry: Instant::now(),
+                    disconnected_since: Instant::now(),
+                    last_received: None,
+                    retry_delay: Duration::from_secs(3),
                 });
                 i.refresh_reachability(true);
                 assert!(
@@ -927,10 +1171,10 @@ mod tests {
                 let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
                 i.camera_defaults["droidcam"]["app_port"] =
                     json!(listener.local_addr().unwrap().port());
-                i.refresh_reachability(false);
+                i.refresh_reachability(true);
                 assert!(
                     i.droidcam_reachable,
-                    "an endpoint change must invalidate the cache"
+                    "explicit endpoint change invalidates cache"
                 );
                 i.runtime.obs_mode = "mock_fallback".into();
                 Ok(())

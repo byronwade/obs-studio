@@ -1,7 +1,8 @@
 use crate::*;
 use libobs_sys as ffi;
 use std::{
-    collections::BTreeMap,
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
     ffi::{c_void, CStr, CString},
     path::Path,
     ptr,
@@ -22,6 +23,14 @@ use native_features::NativeFeatures;
 #[path = "native_cameras.rs"]
 mod native_cameras;
 
+fn module_for_source(id: &str) -> Option<&'static str> {
+    match id {
+        "text_gdiplus" | "text_gdiplus_v2" | "text_gdiplus_v3" => Some("obs-text"),
+        "text_ft2_source" | "text_ft2_source_v2" => Some("text-freetype2"),
+        "ffmpeg_source" => Some("obs-ffmpeg"),
+        _ => None,
+    }
+}
 fn c(text: &str) -> Result<CString> {
     CString::new(text).map_err(|_| Error::Invalid("interior NUL in OBS argument".into()))
 }
@@ -61,6 +70,24 @@ impl Drop for Data<'_> {
         unsafe { (self.lib.obs_data_release)(self.raw) }
     }
 }
+/// Owns exactly one native reference/property allocation, including early errors.
+struct Owned<T> {
+    raw: *mut T,
+    release: unsafe extern "C" fn(*mut T),
+}
+impl<T> Owned<T> {
+    fn new(raw: *mut T, release: unsafe extern "C" fn(*mut T)) -> Self {
+        Self { raw, release }
+    }
+}
+impl<T> Drop for Owned<T> {
+    fn drop(&mut self) {
+        if !self.raw.is_null() {
+            unsafe { (self.release)(self.raw) }
+        }
+    }
+}
+
 struct Output {
     lib: Arc<ffi::ObsLibrary>,
     raw: *mut ffi::obs_output_t,
@@ -168,6 +195,8 @@ pub struct LibObsBackend {
     output: Option<Output>,
     features: NativeFeatures,
     video: ([u32; 2], u32),
+    capability_cache: RefCell<Option<Value>>,
+    deferred_modules: RefCell<BTreeSet<String>>,
     _session: ffi::ObsSession,
 }
 impl LibObsBackend {
@@ -185,6 +214,8 @@ impl LibObsBackend {
             output: None,
             features: NativeFeatures::default(),
             video: ([1920, 1080], 30),
+            capability_cache: RefCell::new(None),
+            deferred_modules: RefCell::new(BTreeSet::new()),
             _session: session,
         };
         let mut data_path = backend.paths.data.join("libobs");
@@ -247,6 +278,23 @@ impl LibObsBackend {
                     .push(format!("{}: requires the OBS Qt/CEF frontend", plugin.name));
                 continue;
             }
+            // These modules eagerly create large codec/font worker pools on this
+            // host. Capture needs none of them; load on explicit feature demand.
+            if matches!(
+                plugin.name.as_str(),
+                "obs-qsv11"
+                    | "obs-text"
+                    | "text-freetype2"
+                    | "enc-amf"
+                    | "obs-nvenc"
+                    | "obs-webrtc"
+                    | "obs-ffmpeg"
+            ) {
+                self.deferred_modules
+                    .borrow_mut()
+                    .insert(plugin.name.clone());
+                continue;
+            }
             // The installed service catalogue module starts an internet updater.
             // Defer it until an explicit streaming configuration requests it.
             if plugin.name == "rtmp-services" {
@@ -278,6 +326,32 @@ impl LibObsBackend {
         }
         Ok(())
     }
+    pub(super) fn ensure_module(&self, name: &str) -> Result<()> {
+        if !self.deferred_modules.borrow().contains(name) {
+            return Ok(());
+        }
+        let plugin = self
+            .paths
+            .plugins
+            .iter()
+            .find(|p| p.name == name)
+            .ok_or_else(|| Error::Native(format!("Module {name} is not installed")))?;
+        let bin = path_c(&plugin.dll_path)?;
+        let data = path_c(&plugin.data_path)?;
+        let mut module = ptr::null_mut();
+        unsafe {
+            let code = (self.lib.obs_open_module)(&mut module, bin.as_ptr(), data.as_ptr());
+            if code != 0 || module.is_null() || !(self.lib.obs_init_module)(module) {
+                return Err(Error::Native(format!(
+                    "Module {name} initialization failed ({code})"
+                )));
+            }
+            (self.lib.obs_post_load_modules)();
+        }
+        self.deferred_modules.borrow_mut().remove(name);
+        self.capability_cache.borrow_mut().take();
+        Ok(())
+    }
     fn reset_video(&mut self, resolution: [u32; 2], fps: u32) -> Result<()> {
         let graphics = path_c(&self.paths.dll.parent().unwrap().join("libobs-d3d11.dll"))?;
         let mut info = ffi::obs_video_info {
@@ -300,6 +374,11 @@ impl LibObsBackend {
             return Err(Error::Native(format!(
                 "video initialization failed: {code}"
             )));
+        }
+        // OBS's Qt frontend normally sets these after reset. A standalone host
+        // otherwise leaves zero luminance levels, turning HDR display capture black.
+        unsafe {
+            (optional!(self.lib, obs_set_video_levels))(300., 1000.);
         }
         self.video = (resolution, fps);
         Ok(())
@@ -350,6 +429,9 @@ impl StudioBackend for LibObsBackend {
                 }
             }
         }
+        if op == "configure_stream" {
+            self.capability_cache.borrow_mut().take();
+        }
         self.feature_operation(op, args)
     }
     fn capabilities(&self) -> Value {
@@ -387,6 +469,7 @@ impl StudioBackend for LibObsBackend {
         let source = self.source(source_id)?;
         let name = c(&filter.name)?;
         let raw = unsafe { (self.lib.obs_source_get_filter_by_name)(source, name.as_ptr()) };
+        let _reference = Owned::new(raw, self.lib.obs_source_release);
         if raw.is_null() {
             return Err(Error::NotFound(filter.name.clone()));
         }
@@ -399,9 +482,6 @@ impl StudioBackend for LibObsBackend {
             unsafe {
                 (optional!(self.lib, obs_source_filter_remove))(source, raw);
             }
-        }
-        unsafe {
-            (self.lib.obs_source_release)(raw);
         }
         Ok(())
     }
@@ -430,6 +510,9 @@ impl StudioBackend for LibObsBackend {
             .scenes
             .get(scene_id)
             .ok_or_else(|| Error::NotFound(scene_id.into()))?;
+        if let Some(module) = module_for_source(item.source.kind.obs_id()) {
+            self.ensure_module(module)?;
+        }
         let id = c(item.source.kind.obs_id())?;
         let name = c(&item.source.name)?;
         let data = Data::new(&self.lib, &item.source.settings)?;
@@ -533,6 +616,7 @@ impl StudioBackend for LibObsBackend {
     }
     fn start_recording(&mut self, config: &RecordingConfig) -> Result<()> {
         config.validate()?;
+        self.ensure_module("obs-ffmpeg")?;
         if self.output.is_some() {
             return Err(Error::State("recording already active".into()));
         }
@@ -570,7 +654,7 @@ impl StudioBackend for LibObsBackend {
         let encoder_id = c(&if self.features.encoder_configured {
             self.resolve_encoder(&self.features.encoder.encoder_id)?
         } else {
-            config.encoder.obs_id().into()
+            self.resolve_encoder(config.encoder.obs_id())?
         })?;
         let encoder_settings = Data::new(
             &self.lib,
@@ -685,6 +769,32 @@ impl Drop for LibObsBackend {
 #[cfg(test)]
 mod meter_tests {
     use super::*;
+    #[test]
+    fn text_features_resolve_their_deferred_provider_without_affecting_capture() {
+        assert_eq!(module_for_source("text_gdiplus"), Some("obs-text"));
+        assert_eq!(
+            module_for_source("text_ft2_source_v2"),
+            Some("text-freetype2")
+        );
+        assert_eq!(module_for_source("dshow_input"), None);
+    }
+    #[test]
+    fn ffi_ownership_guard_releases_on_early_error_and_ignores_null() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static RELEASES: AtomicUsize = AtomicUsize::new(0);
+        unsafe extern "C" fn release(p: *mut u8) {
+            drop(Box::from_raw(p));
+            RELEASES.fetch_add(1, Ordering::SeqCst);
+        }
+        fn fail() -> std::result::Result<(), &'static str> {
+            let _owned = Owned::new(Box::into_raw(Box::new(4u8)), release);
+            Err("fallible FFI operation")
+        }
+        assert!(fail().is_err());
+        assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
+        drop(Owned::<u8>::new(ptr::null_mut(), release));
+        assert_eq!(RELEASES.load(Ordering::SeqCst), 1);
+    }
     #[test]
     fn audio_callback_reads_measured_peaks_and_sanitizes_json_values() {
         let mut reading: Box<MeterReading> = Box::new(Mutex::new(None));

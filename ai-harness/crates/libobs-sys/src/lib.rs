@@ -4,7 +4,10 @@ include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 pub mod loader;
 mod video;
 pub use loader::*;
-pub use video::{encode_preview_jpeg, video_frame_to_rgb};
+pub use video::{
+    encode_preview_jpeg, encode_preview_jpeg_into, video_frame_non_black, video_frame_to_rgb,
+    video_frame_to_rgb_into,
+};
 
 #[cfg(test)]
 mod tests {

@@ -8,17 +8,22 @@ cameraPanel.innerHTML=`<h3>Cameras &amp; DroidCam</h3><span class="camera-badge"
 <div id="cameraUsbWrap" hidden><label for="cameraUsbDevice">USB phone</label><select id="cameraUsbDevice"><option value="">Refresh devices to discover USB phones</option></select></div>
 <div class="camera-buttons"><button type="button" class="quiet-button" id="refreshCameras">Refresh Devices</button><button class="quiet-button" id="activateDroidcam">Connect / Activate DroidCam</button></div></form><p id="cameraNote" role="status">The phone must have DroidCam OBS open.</p>`;
 document.querySelector('#deck .panel-scroll').prepend(cameraPanel);
-let cameraInventory=null,previewUrl=null,previewMode='mjpeg',previewTimer=null,previewPending=0,latestPreview={};
-
+let cameraInventory=null,previewUrl=null,previewMode='mjpeg',previewPending=0,latestPreview={};
+let previewOpened=0,lastPreviewFrame=0,previewFailed=false,previewClosed=false;
+function setText(id,text){const e=$(id);if(e.textContent!==text)e.textContent=text;}
 function tickLivePreview(){
  const image=$('livePreviewImg');
- if(!previewUrl||!latestPreview.obs_live)return;
- if(latestPreview.has_non_black_frame&&image.naturalWidth===0)previewMode='jpeg';
- if(previewMode==='jpeg'&&latestPreview.has_non_black_frame&&(!previewPending||performance.now()-previewPending>1500)){
-  previewPending=performance.now();image.src=previewUrl.replace('/preview.mjpg','/frame.jpg')+'?t='+Date.now();
+ if(previewClosed||document.hidden||!previewUrl||!latestPreview.obs_live)return;
+ const now=performance.now(),fresh=latestPreview.has_non_black_frame&&((latestPreview.frame_age_ms??0)<4000);
+ // A decoded multipart stream keeps its URL through transient frame gaps.
+ if(fresh&&image.naturalWidth>0)lastPreviewFrame=now;
+ const stalled=now-(lastPreviewFrame||previewOpened)>4000;
+ // Fallback only after a genuine decoder failure or four seconds with no decoded frame.
+ if(previewMode==='mjpeg'&&stalled&&(previewFailed||image.naturalWidth===0))previewMode='jpeg';
+ if(previewMode==='jpeg'&&fresh&&(!previewPending||now-previewPending>1500)){
+  previewPending=now;image.src=previewUrl.replace('/preview.mjpg','/frame.jpg')+'?t='+Date.now();
  }
- // Multipart streams may decode frames without firing load until the stream ends.
- image.hidden=!(latestPreview.has_non_black_frame&&image.naturalWidth>0);
+ image.hidden=!(image.naturalWidth>0&&(!stalled||fresh));
  $('monitorStatus').hidden=!image.hidden;
 }
 
@@ -29,26 +34,28 @@ async function cameraAction(action){
 }
 function renderCameraInventory(data){
  cameraInventory=data;const cameras=data.connected_cameras||[];
+ const inventoryKey=JSON.stringify([cameras,data.droidcam_devices]);
+ if(cameraPanel.dataset.inventory!==inventoryKey){cameraPanel.dataset.inventory=inventoryKey;
  $('cameraList').replaceChildren(...cameras.map(camera=>{const b=document.createElement('button');b.type='button';b.className='camera-row';b.textContent=camera.name;b.setAttribute('aria-pressed',String(data.active_camera?.device_id===camera.device_id));b.onclick=()=>cameraAction(()=>nativeInvoke('studio_select_camera',{deviceId:camera.device_id,name:camera.name}));return b}));
  if(!cameras.length){const p=document.createElement('p');p.textContent='No cameras detected. Refresh devices to try again.';$('cameraList').append(p)}
- const defaults=data.camera_defaults?.droidcam;if(defaults){$('cameraWifiIp').value=defaults.wifi_ip||'192.168.50.138';if(document.activeElement!==$('cameraWifiPort'))$('cameraWifiPort').value=defaults.app_port||4747;}
  const prior=$('cameraUsbDevice').value;
  $('cameraUsbDevice').replaceChildren(...(data.droidcam_devices||[]).filter(d=>d.device_id!=='dev_id_wifi').map(d=>{const o=document.createElement('option');o.value=d.device_id;o.textContent=d.name;return o}));
  if([...$('cameraUsbDevice').options].some(o=>o.value===prior))$('cameraUsbDevice').value=prior;
+ }
+ const defaults=data.camera_defaults?.droidcam;if(defaults){$('cameraWifiIp').value=defaults.wifi_ip||'192.168.50.138';if(document.activeElement!==$('cameraWifiPort'))$('cameraWifiPort').value=defaults.app_port||4747;}
  updateCameraStatus(data);
 }
 function updateCameraStatus(data){
  const active=data.active_camera,name=active?.name||'No camera selected';
- $('cameraBadge').textContent=[data.obs_live?(data.camera_status||'Waiting for phone'):'Offline',data.obs_live?name:null].filter(Boolean).join(' · ');
+ setText('cameraBadge',[data.obs_live?(data.camera_status||'Waiting for phone'):'Offline',data.obs_live?name:null].filter(Boolean).join(' · '));
 }
 function applyLivePreview(data){
  latestPreview=data;
  const image=$('livePreviewImg');
  if(data.obs_live&&typeof data.preview_url==='string'&&/^http:\/\/127\.0\.0\.1:\d+\/preview\.mjpg$/.test(data.preview_url)){
-  if(previewUrl!==data.preview_url){previewUrl=data.preview_url;previewMode='mjpeg';previewPending=0;image.crossOrigin='anonymous';image.src=previewUrl;}
-  if(!previewTimer)previewTimer=setInterval(tickLivePreview,33);
+  if(!document.hidden&&(previewUrl!==data.preview_url||!image.getAttribute('src'))){previewUrl=data.preview_url;previewMode='mjpeg';previewPending=0;previewOpened=performance.now();lastPreviewFrame=0;previewFailed=false;image.crossOrigin='anonymous';image.src=previewUrl;}
   tickLivePreview();
- }else{image.hidden=true;if(previewTimer){clearInterval(previewTimer);previewTimer=null}if(previewUrl){image.removeAttribute('src');previewUrl=null;previewPending=0;}}
+ }else{image.hidden=true;if(previewUrl){image.removeAttribute('src');previewUrl=null;previewPending=0;}}
  $('monitorStatus').hidden=!image.hidden;
  const ip=data.camera_defaults?.droidcam?.wifi_ip||'192.168.50.138',port=data.camera_defaults?.droidcam?.app_port||4747;
  const active=data.active_camera;
@@ -57,8 +64,13 @@ function applyLivePreview(data){
  updateCameraStatus(data);
  if(cameraInventory&&active){document.querySelectorAll('#cameraList .camera-row').forEach((b,i)=>b.setAttribute('aria-pressed',String(cameraInventory.connected_cameras?.[i]?.device_id===active.device_id)))}
 }
-$('livePreviewImg').onload=()=>{previewPending=0;const image=$('livePreviewImg');image.hidden=!latestPreview.has_non_black_frame;$('monitorStatus').hidden=!image.hidden};
-$('livePreviewImg').onerror=()=>{previewPending=0;previewMode='jpeg';$('livePreviewImg').hidden=true;$('monitorStatus').hidden=false;};
+$('livePreviewImg').onload=()=>{previewPending=0;if(!document.hidden&&latestPreview.has_non_black_frame){lastPreviewFrame=performance.now();$('livePreviewImg').hidden=false;$('monitorStatus').hidden=true}};
+$('livePreviewImg').onerror=()=>{previewPending=0;previewFailed=true;tickLivePreview()};
+document.addEventListener('visibilitychange',()=>{
+ if(document.hidden){$('livePreviewImg').removeAttribute('src');previewPending=0;}
+ else if(!previewClosed)applyLivePreview(latestPreview);
+});
+window.addEventListener('pagehide',()=>{previewClosed=true;$('livePreviewImg').removeAttribute('src');previewUrl=null;previewPending=0;window.removeEventListener('resize',syncMaximized)},{once:true});
 async function loadCameraInventory(){if(nativeInvoke&&state.runtime?.obs_live)renderCameraInventory(await nativeInvoke('studio_list_cameras'))}
 function connectDroidcam(){return cameraAction(()=>nativeInvoke('studio_connect_droidcam',{wifiIp:$('cameraWifiIp').value,wifiPort:Number($('cameraWifiPort').value),mode:$('cameraMode').value,activate:true,usbDevice:$('cameraUsbDevice').value||null}))}
 $('cameraConnectForm').onsubmit=e=>{e.preventDefault();connectDroidcam()};

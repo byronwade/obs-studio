@@ -14,6 +14,19 @@ impl LibObsBackend {
         if unsafe { string((self.lib.obs_source_get_id)(raw)) } != "droidcam_obs" {
             return Err(Error::Invalid("DroidCam source required".into()));
         }
+        let settings = unsafe { (optional!(self.lib, obs_source_get_settings))(raw) };
+        let _settings = Owned::new(settings, self.lib.obs_data_release);
+        if settings.is_null() {
+            return Err(Error::Native("DroidCam settings unavailable".into()));
+        }
+        let current =
+            unsafe { (optional!(self.lib, obs_data_get_bool))(settings, c("activated")?.as_ptr()) };
+        let width = unsafe { (optional!(self.lib, obs_source_get_width))(raw) };
+        // The plugin's Activate button is a toggle, even though its property
+        // name stays the same. Repeated clicks were deactivating live sources.
+        if !activation_needed(current, activate, width) {
+            return Ok(json!({"activate":activate,"already_in_state":true,"buttons_clicked":[]}));
+        }
         // Resolve every symbol before allocating properties so errors cannot leak them.
         let properties = optional!(self.lib, obs_source_properties);
         let destroy = optional!(self.lib, obs_properties_destroy);
@@ -24,6 +37,7 @@ impl LibObsBackend {
         let get = optional!(self.lib, obs_properties_get);
         let click = optional!(self.lib, obs_property_button_clicked);
         let props = unsafe { properties(raw) };
+        let _properties = Owned::new(props, destroy);
         if props.is_null() {
             return Err(Error::Native("DroidCam properties unavailable".into()));
         }
@@ -40,7 +54,7 @@ impl LibObsBackend {
                 break;
             }
         }
-        unsafe { destroy(props) };
+        drop(_properties);
         let mut clicked = vec![];
         // Device discovery is an explicit user action. USB discovery can block
         // inside the plugin; never run it on the timed Wi-Fi reconnect path.
@@ -51,6 +65,7 @@ impl LibObsBackend {
             }
             let key_c = c(key)?;
             let props = unsafe { properties(raw) };
+            let _properties = Owned::new(props, destroy);
             if props.is_null() {
                 return Err(Error::Native("DroidCam properties unavailable".into()));
             }
@@ -59,7 +74,6 @@ impl LibObsBackend {
                 unsafe { click(p, raw.cast()) };
                 clicked.push(key.clone());
             }
-            unsafe { destroy(props) };
         }
         Ok(
             json!({"property_names":names,"button_names":buttons,"buttons_clicked":clicked,"activate":activate}),
@@ -94,7 +108,9 @@ impl LibObsBackend {
         let count = optional!(self.lib, obs_property_list_item_count);
         let name = optional!(self.lib, obs_property_list_item_name);
         let value = optional!(self.lib, obs_property_list_item_string);
+        let destroy = optional!(self.lib, obs_properties_destroy);
         let props = unsafe { (optional!(self.lib, obs_source_properties))(source) };
+        let _properties = Owned::new(props, destroy);
         if props.is_null() {
             return Ok(vec![]);
         }
@@ -109,9 +125,6 @@ impl LibObsBackend {
                     result.push(json!({"device_id":id,"name":label}));
                 }
             }
-        }
-        unsafe {
-            (optional!(self.lib, obs_properties_destroy))(props);
         }
         Ok(result)
     }
@@ -197,35 +210,60 @@ impl LibObsBackend {
             }
             "phase4_refresh_droidcam" => {
                 let raw = self.source(args["source_id"].as_str().unwrap_or_default())?;
-                let props = unsafe { (optional!(self.lib, obs_source_properties))(raw) };
+                let properties = optional!(self.lib, obs_source_properties);
+                let destroy = optional!(self.lib, obs_properties_destroy);
+                let first = optional!(self.lib, obs_properties_first);
+                let next = optional!(self.lib, obs_property_next);
+                let name = optional!(self.lib, obs_property_name);
+                let kind = optional!(self.lib, obs_property_get_type);
+                let click = optional!(self.lib, obs_property_button_clicked);
+                let get = optional!(self.lib, obs_properties_get);
+                let props = unsafe { properties(raw) };
+                let owned = Owned::new(props, destroy);
                 if props.is_null() {
                     return Err(Error::Native("DroidCam properties unavailable".into()));
                 }
-                let mut p = unsafe { (optional!(self.lib, obs_properties_first))(props) };
-                let mut clicked = vec![];
+                let mut p = unsafe { first(props) };
+                let mut names = vec![];
                 while !p.is_null() {
-                    let name = unsafe { string((optional!(self.lib, obs_property_name))(p)) };
-                    if name.to_lowercase().contains("refresh")
-                        && unsafe { (optional!(self.lib, obs_property_get_type))(p) }
-                            == ffi::OBS_PROPERTY_BUTTON
+                    let key = unsafe { string(name(p)) };
+                    if key.to_lowercase().contains("refresh")
+                        && unsafe { kind(p) } == ffi::OBS_PROPERTY_BUTTON
                     {
-                        unsafe {
-                            (optional!(self.lib, obs_property_button_clicked))(p, raw.cast());
-                        }
-                        clicked.push(name);
+                        names.push(key);
                     }
-                    if !unsafe { (optional!(self.lib, obs_property_next))(&mut p) } {
+                    if !unsafe { next(&mut p) } {
                         break;
                     }
                 }
-                unsafe {
-                    (optional!(self.lib, obs_properties_destroy))(props);
+                drop(owned);
+                let mut clicked = vec![];
+                // A refresh callback may rebuild the property list. Never keep an
+                // iterator or another property's pointer across that callback.
+                for key in names {
+                    let key_c = c(&key)?;
+                    let props = unsafe { properties(raw) };
+                    let _owned = Owned::new(props, destroy);
+                    if props.is_null() {
+                        return Err(Error::Native("DroidCam properties unavailable".into()));
+                    }
+                    let p = unsafe { get(props, key_c.as_ptr()) };
+                    if !p.is_null() {
+                        unsafe {
+                            click(p, raw.cast());
+                        }
+                        clicked.push(key);
+                    }
                 }
                 Ok(json!({"refresh_buttons":clicked}))
             }
             _ => Err(Error::Invalid(format!("Unknown camera operation {op}"))),
         }
     }
+}
+
+fn activation_needed(current: bool, requested: bool, width: u32) -> bool {
+    current != requested && (!requested || width == 0)
 }
 
 fn activation_button(name: &str, activate: bool) -> bool {
@@ -242,6 +280,15 @@ fn activation_button(name: &str, activate: bool) -> bool {
 mod tests {
     use super::activation_button;
 
+    #[test]
+    fn activation_toggle_is_idempotent_and_never_reconnects_a_sized_source() {
+        assert!(!super::activation_needed(true, true, 1920));
+        assert!(!super::activation_needed(true, true, 0));
+        assert!(!super::activation_needed(false, true, 1920));
+        assert!(super::activation_needed(false, true, 0));
+        assert!(super::activation_needed(true, false, 1920));
+        assert!(!super::activation_needed(false, false, 0));
+    }
     #[test]
     fn activation_never_clicks_a_disconnect_button() {
         for name in ["activate", "Connect", "button_activate"] {

@@ -2,6 +2,21 @@
 use studio_app::*;
 use tauri::{Emitter, Manager};
 fn main() {
+    if std::env::args().any(|a| a == "--benchmark-live") {
+        match benchmark_live() {
+            Ok(report) => {
+                println!("{report}");
+                if report["passed"] != true {
+                    std::process::exit(1);
+                }
+            }
+            Err(error) => {
+                println!("{}", serde_json::json!({"passed":false,"error":error}));
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if std::env::args().any(|a| a == "--probe-live") {
         match probe_live() {
             Ok(report) => println!("{}", serde_json::to_string(&report).unwrap()),
@@ -16,6 +31,17 @@ fn main() {
         run_headless_ipc().expect("headless IPC");
         return;
     }
+    // Tauri otherwise sizes its async pool to every logical CPU, and its
+    // blocking pool defaults to hundreds of threads. OBS already owns its GPU,
+    // capture and audio threads; IPC needs only a small bounded executor.
+    let async_runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(6)
+        .thread_name("studio-ipc")
+        .enable_all()
+        .build()
+        .expect("studio async runtime");
+    tauri::async_runtime::set(async_runtime.handle().clone());
     let state = StudioState::production().expect("initialize studio");
     #[cfg(windows)]
     unsafe {

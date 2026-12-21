@@ -182,7 +182,9 @@ impl LogicCutRunner for BoxRunner {
         self.0.run(r)
     }
 }
+mod benchmark;
 mod phase4;
+pub use benchmark::benchmark_live;
 mod preview_server;
 pub use phase4::*;
 
@@ -255,9 +257,29 @@ impl Inner {
             });
         }
         let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":input}});
-        let response: Value =
-            serde_json::from_str(&self.server.handle_request(&request.to_string()).unwrap())
-                .unwrap();
+        // obs_reset_video invalidates video_t. Disconnect/join first and attach
+        // a new preview to the new video output after the mutation (or failure).
+        let restart_preview = self.preview_server.is_some()
+            && matches!(name, "obs_configure_video" | "obs_start_recording");
+        if restart_preview {
+            self.preview_server.take();
+        }
+        let mut response: Value = self
+            .server
+            .handle_request(&request.to_string())
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_else(|| json!({"error":{"message":"MCP returned no valid response"}}));
+        if restart_preview {
+            if let Backend::Native(b) = self.server.controller.backend() {
+                match preview_server::PreviewServer::start(b.library(), self.live_status()) {
+                    Ok(preview) => self.preview_server = Some(preview),
+                    Err(error) => {
+                        response =
+                            json!({"error":{"message":format!("Preview restart failed: {error}")}})
+                    }
+                }
+            }
+        }
         let failed = response.get("error").is_some() || response["result"]["isError"] == true;
         let card = ToolCall {
             id,
@@ -367,15 +389,19 @@ impl Inner {
         Ok(input)
     }
     fn preview(&self) -> Value {
-        let s = self.snapshot();
+        let scenes = self.server.controller.list_scenes();
+        let items = scenes
+            .get(self.active)
+            .map(|s| s.items.as_slice())
+            .unwrap_or(&[]);
         let levels = (1..=6).map(|track| {
-            let peaks = s.scenes[self.active].items.iter()
+            let peaks = items.iter()
                 .filter(|i|i.source.audio.tracks.contains(&track) && !i.source.audio.muted)
                 .filter_map(|i|self.server.controller.backend().source_peak_db(&i.source.id)).collect::<Vec<_>>();
             json!({"track":track,"db":peaks.iter().copied().fold(-96.0f32,f32::max),"available":!peaks.is_empty(),"measurement":"maximum_routed_source_peak_dbfs"})
         }).collect::<Vec<_>>();
-        let mut preview = json!({"timestamp_ms":Utc::now().timestamp_millis(),"scene":s.active_scene,"width":1920,"height":1080,"fps":30,"obs_mode":s.runtime.obs_mode,"recording":s.recording,
-  "studio":s.studio,"audio_levels_db":levels,"layers":s.scenes[self.active].items,"handoffs":s.handoffs,"telemetry_note":"Live controller layers and measured routed source peaks; unavailable or stale audio samples are explicitly flagged"});
+        let mut preview = json!({"timestamp_ms":Utc::now().timestamp_millis(),"scene":scenes.get(self.active).map(|s|s.name.as_str()).unwrap_or(""),"width":1920,"height":1080,"fps":30,"obs_mode":self.runtime.obs_mode,"recording":self.server.controller.recording_status(),
+  "studio":{"status":self.server.controller.feature_status(),"transitions":self.server.controller.list_transitions()},"audio_levels_db":levels,"layers":items,"handoffs":self.jobs.lock().map(|v|v.clone()).unwrap_or(json!({})),"telemetry_note":"Live controller layers and measured routed source peaks; unavailable or stale audio samples are explicitly flagged"});
         if let (Some(out), Some(live)) = (preview.as_object_mut(), self.live_status().as_object()) {
             out.extend(live.clone());
         }
@@ -571,11 +597,6 @@ impl StudioState {
                 let _ = ready_tx.send(Ok(()));
                 loop {
                     inner.poll_droidcam();
-                    let job = match rx.recv_timeout(std::time::Duration::from_millis(100)) {
-                        Ok(job) => job,
-                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    };
                     let pending = inner.server.controller.backend_mut().pending_hotkeys();
                     for action in pending {
                         let _ =
@@ -594,6 +615,11 @@ impl StudioState {
                             }
                         }
                     }
+                    let job = match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                        Ok(job) => job,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
                     job(&mut inner);
                     if inner.shutting_down {
                         break;
