@@ -1,0 +1,199 @@
+[
+  {
+    "name": "Main Cam + Green Screen",
+    "sources": [
+      {
+        "id": "presenter",
+        "name": "Presenter",
+        "kind": "camera_dshow",
+        "filters": [
+          "Chroma Key",
+          "RVM",
+          "LUT",
+          "Color Grade",
+          "Noise Suppress",
+          "Compressor"
+        ],
+        "visible": true,
+        "box": [
+          775,
+          265,
+          490,
+          815
+        ],
+        "label": "Presenter"
+      },
+      {
+        "id": "droid",
+        "name": "DroidCam Overhead / Main Cam + Green Screen",
+        "kind": "droid_cam",
+        "filters": [],
+        "visible": true,
+        "box": [
+          1390,
+          700,
+          450,
+          286
+        ],
+        "label": "DroidCam Overhead"
+      },
+      {
+        "id": "screen",
+        "name": "Diagnostic diagram",
+        "kind": "display_capture",
+        "filters": [],
+        "visible": true,
+        "box": [
+          1250,
+          155,
+          540,
+          380
+        ],
+        "label": "Diagnostic diagram"
+      },
+      {
+        "id": "backdrop",
+        "name": "Blueprint backdrop",
+        "kind": "color",
+        "filters": [],
+        "visible": true,
+        "box": [
+          0,
+          0,
+          1920,
+          1080
+        ],
+        "label": "Blueprint backdrop"
+      },
+      {
+        "id": "browser",
+        "name": "Reference browser",
+        "kind": "browser",
+        "filters": [],
+        "visible": false,
+        "box": [
+          1250,
+          155,
+          540,
+          380
+        ],
+        "label": "Reference browser"
+      },
+      {
+        "id": "window",
+        "name": "Window capture",
+        "kind": "window_capture",
+        "filters": [],
+        "visible": false,
+        "box": [
+          110,
+          120,
+          1700,
+          800
+        ],
+        "label": "Window capture"
+      },
+      {
+        "id": "media",
+        "name": "Intro media",
+        "kind": "media",
+        "filters": [],
+        "visible": false,
+        "box": [
+          120,
+          120,
+          660,
+          150
+        ],
+        "label": "Intro media"
+      }
+    ]
+  },
+  {
+    "name": "DroidCam Overhead",
+    "sources": [
+      {
+        "id": "overhead",
+        "name": "DroidCam Overhead / DroidCam Overhead",
+        "kind": "droid_cam",
+        "filters": [],
+        "visible": true,
+        "box": [
+          230,
+          160,
+          1460,
+          800
+        ],
+        "label": "DroidCam Overhead"
+      }
+    ]
+  },
+  {
+    "name": "Screen + PiP",
+    "sources": [
+      {
+        "id": "desktop",
+        "name": "Diagnostic diagram / Screen + PiP",
+        "kind": "display_capture",
+        "filters": [],
+        "visible": true,
+        "box": [
+          110,
+          120,
+          1700,
+          800
+        ],
+        "label": "Diagnostic diagram"
+      },
+      {
+        "id": "pip",
+        "name": "Presenter PiP",
+        "kind": "camera_dshow",
+        "filters": [
+          "Chroma Key"
+        ],
+        "visible": true,
+        "box": [
+          1472,
+          647,
+          235,
+          391
+        ],
+        "label": "Presenter PiP"
+      }
+    ]
+  },
+  {
+    "name": "Intro Slate",
+    "sources": [
+      {
+        "id": "slate",
+        "name": "Episode title",
+        "kind": "text",
+        "filters": [],
+        "visible": true,
+        "box": [
+          500,
+          380,
+          1000,
+          240
+        ],
+        "label": "Episode title"
+      },
+      {
+        "id": "slate-bg",
+        "name": "Blueprint backdrop / Intro Slate",
+        "kind": "color",
+        "filters": [],
+        "visible": true,
+        "box": [
+          0,
+          0,
+          1920,
+          1080
+        ],
+        "label": "Blueprint backdrop"
+      }
+    ]
+  }
+]

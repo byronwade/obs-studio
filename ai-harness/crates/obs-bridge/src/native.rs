@@ -1,0 +1,595 @@
+use crate::*;
+use libobs_sys as ffi;
+use std::{
+    collections::BTreeMap,
+    ffi::{c_void, CStr, CString},
+    path::Path,
+    ptr,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+fn c(text: &str) -> Result<CString> {
+    CString::new(text).map_err(|_| Error::Invalid("interior NUL in OBS argument".into()))
+}
+fn path_c(path: &Path) -> Result<CString> {
+    c(&path.to_string_lossy().replace('\\', "/"))
+}
+fn vec2(value: [f32; 2]) -> ffi::vec2 {
+    let mut v: ffi::vec2 = unsafe { std::mem::zeroed() };
+    // vec2 is a C union containing exactly two floats (verified by ABI tests).
+    unsafe {
+        ptr::copy_nonoverlapping(value.as_ptr(), (&mut v as *mut ffi::vec2).cast::<f32>(), 2)
+    };
+    v
+}
+struct Data<'a> {
+    lib: &'a ffi::ObsLibrary,
+    raw: *mut ffi::obs_data_t,
+}
+impl<'a> Data<'a> {
+    fn new(lib: &'a ffi::ObsLibrary, value: &serde_json::Value) -> Result<Self> {
+        let json = c(&serde_json::to_string(value)?)?;
+        let raw = unsafe { (lib.obs_data_create_from_json)(json.as_ptr()) };
+        if raw.is_null() {
+            return Err(Error::Native("obs_data_create_from_json failed".into()));
+        }
+        Ok(Self { lib, raw })
+    }
+}
+impl Drop for Data<'_> {
+    fn drop(&mut self) {
+        unsafe { (self.lib.obs_data_release)(self.raw) }
+    }
+}
+struct Output {
+    lib: Arc<ffi::ObsLibrary>,
+    raw: *mut ffi::obs_output_t,
+    encoders: Vec<*mut ffi::obs_encoder_t>,
+}
+impl Drop for Output {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.raw.is_null() {
+                (self.lib.obs_output_release)(self.raw);
+                // Output destruction joins its capture thread, including the
+                // muxer's final file flush. Do not dispatch a half-written file.
+                (self.lib.obs_wait_for_destroy_queue)();
+            }
+            for encoder in self.encoders.drain(..) {
+                (self.lib.obs_encoder_release)(encoder);
+            }
+            (self.lib.obs_wait_for_destroy_queue)();
+        }
+    }
+}
+
+type MeterReading = Mutex<Option<(Instant, f32)>>;
+// OBS provides eight valid channel entries. Silence may be negative infinity;
+// sanitize it before exposing a JSON number. This callback never calls libobs.
+unsafe extern "C" fn meter_updated(
+    param: *mut c_void,
+    _magnitude: *const f32,
+    peak: *const f32,
+    _input: *const f32,
+) {
+    if param.is_null() || peak.is_null() {
+        return;
+    }
+    let reading = unsafe { &*param.cast::<MeterReading>() };
+    let value = unsafe { std::slice::from_raw_parts(peak, 8) }
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(-96.0f32, f32::max)
+        .clamp(-96.0, 26.0);
+    if let Ok(mut r) = reading.lock() {
+        *r = Some((Instant::now(), value));
+    }
+}
+struct SourceMeter {
+    lib: Arc<ffi::ObsLibrary>,
+    raw: *mut ffi::obs_volmeter_t,
+    reading: Box<MeterReading>,
+}
+impl SourceMeter {
+    fn new(lib: Arc<ffi::ObsLibrary>, source: *mut ffi::obs_source_t) -> Option<Self> {
+        if unsafe { (lib.obs_source_get_output_flags)(source) } & ffi::OBS_SOURCE_AUDIO == 0 {
+            return None;
+        }
+        let raw = unsafe { (lib.obs_volmeter_create)(ffi::OBS_FADER_LOG) };
+        if raw.is_null() {
+            return None;
+        }
+        let mut meter = Self {
+            lib,
+            raw,
+            reading: Box::new(Mutex::new(None)),
+        };
+        let param = (&mut *meter.reading as *mut MeterReading).cast();
+        unsafe {
+            (meter.lib.obs_volmeter_add_callback)(raw, Some(meter_updated), param);
+        }
+        if !unsafe { (meter.lib.obs_volmeter_attach_source)(raw, source) } {
+            return None;
+        }
+        Some(meter)
+    }
+    fn peak(&self) -> Option<f32> {
+        self.reading
+            .lock()
+            .ok()?
+            .as_ref()
+            .filter(|(time, _)| time.elapsed() < Duration::from_millis(750))
+            .map(|(_, v)| *v)
+    }
+}
+impl Drop for SourceMeter {
+    fn drop(&mut self) {
+        let param = (&mut *self.reading as *mut MeterReading).cast();
+        // Removal synchronizes against active callbacks before freeing reading.
+        unsafe {
+            (self.lib.obs_volmeter_remove_callback)(self.raw, Some(meter_updated), param);
+            (self.lib.obs_volmeter_detach_source)(self.raw);
+            (self.lib.obs_volmeter_destroy)(self.raw);
+        }
+    }
+}
+
+/// Opt-in, thread-affine libobs host in this process. Never attaches to obs64.exe.
+/// Constructing it initializes a separate GPU/audio context and loads studio modules.
+pub struct LibObsBackend {
+    lib: Arc<ffi::ObsLibrary>,
+    pub paths: ffi::ObsRuntimePaths,
+    pub module_failures: Vec<String>,
+    scenes: BTreeMap<String, *mut ffi::obs_scene_t>,
+    sources: BTreeMap<String, *mut ffi::obs_source_t>,
+    items: BTreeMap<String, *mut ffi::obs_sceneitem_t>,
+    meters: BTreeMap<String, SourceMeter>,
+    output: Option<Output>,
+    video: ([u32; 2], u32),
+    _session: ffi::ObsSession,
+}
+impl LibObsBackend {
+    pub fn new(paths: ffi::ObsRuntimePaths) -> Result<Self> {
+        let lib = Arc::new(ffi::ObsLibrary::load(&paths.dll)?);
+        let session = ffi::ObsSession::start(lib.clone())?;
+        let mut backend = Self {
+            lib,
+            paths,
+            module_failures: vec![],
+            scenes: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            items: BTreeMap::new(),
+            meters: BTreeMap::new(),
+            output: None,
+            video: ([1920, 1080], 30),
+            _session: session,
+        };
+        let data = path_c(&backend.paths.data.join("libobs"))?;
+        unsafe {
+            (backend.lib.obs_add_data_path)(data.as_ptr());
+        }
+        backend.reset_video([1920, 1080], 30)?;
+        let audio = ffi::obs_audio_info {
+            samples_per_sec: 48000,
+            speakers: ffi::SPEAKERS_STEREO,
+        };
+        if !unsafe { (backend.lib.obs_reset_audio)(&audio) } {
+            return Err(Error::Native("audio initialization failed".into()));
+        }
+        backend.configure_modules()?;
+        Ok(backend)
+    }
+    pub fn load_default() -> Result<Self> {
+        Self::new(ffi::ObsRuntimePaths::discover()?)
+    }
+    fn configure_modules(&mut self) -> Result<()> {
+        let paths = [
+            (
+                self.paths.core.join("%module%"),
+                self.paths.core.join("%module%/data"),
+            ),
+            (
+                self.paths.legacy_plugins.clone(),
+                self.paths.data.join("obs-plugins/%module%"),
+            ),
+            (
+                self.paths.droidcam_dll.parent().unwrap().to_path_buf(),
+                self.paths.droidcam_data.clone(),
+            ),
+        ];
+        for (bin, data) in paths {
+            let bin = path_c(&bin)?;
+            let data = path_c(&data)?;
+            unsafe {
+                (self.lib.obs_add_module_path)(bin.as_ptr(), data.as_ptr());
+            }
+        }
+        // Load host-independent studio modules explicitly; Qt frontend/UI plugins need an OBS frontend.
+        for name in [
+            "image-source",
+            "win-dshow",
+            "win-capture",
+            "win-wasapi",
+            "obs-browser",
+            "obs-ffmpeg",
+            "obs-outputs",
+            "obs-filters",
+            "obs-text",
+            "obs-x264",
+            "obs-nvenc",
+            "enc-amf",
+            "coreaudio-encoder",
+        ] {
+            let core = self.paths.core.join(name).join(format!("{name}.dll"));
+            let (dll, data) = if core.is_file() {
+                (core, self.paths.core.join(name).join("data"))
+            } else {
+                (
+                    self.paths.legacy_plugins.join(format!("{name}.dll")),
+                    self.paths.data.join("obs-plugins").join(name),
+                )
+            };
+            if dll.is_file() {
+                self.load_module(&dll, &data)?;
+            }
+        }
+        if self.paths.droidcam_dll.is_file() {
+            self.load_module(
+                &self.paths.droidcam_dll.clone(),
+                &self.paths.droidcam_data.clone(),
+            )?;
+        }
+        unsafe {
+            (self.lib.obs_post_load_modules)();
+        }
+        Ok(())
+    }
+    fn load_module(&mut self, dll: &Path, data: &Path) -> Result<()> {
+        let bin = path_c(dll)?;
+        let data = path_c(data)?;
+        let mut module = ptr::null_mut();
+        unsafe {
+            let code = (self.lib.obs_open_module)(&mut module, bin.as_ptr(), data.as_ptr());
+            if code != 0 || module.is_null() || !(self.lib.obs_init_module)(module) {
+                self.module_failures
+                    .push(format!("{}: load/init code {code}", dll.display()));
+            }
+        }
+        Ok(())
+    }
+    fn reset_video(&mut self, resolution: [u32; 2], fps: u32) -> Result<()> {
+        let graphics = path_c(&self.paths.dll.parent().unwrap().join("libobs-d3d11.dll"))?;
+        let mut info = ffi::obs_video_info {
+            graphics_module: graphics.as_ptr(),
+            fps_num: fps,
+            fps_den: 1,
+            base_width: resolution[0],
+            base_height: resolution[1],
+            output_width: resolution[0],
+            output_height: resolution[1],
+            output_format: ffi::VIDEO_FORMAT_NV12,
+            adapter: 0,
+            gpu_conversion: true,
+            colorspace: ffi::VIDEO_CS_709,
+            range: ffi::VIDEO_RANGE_PARTIAL,
+            scale_type: ffi::OBS_SCALE_BICUBIC,
+        };
+        let code = unsafe { (self.lib.obs_reset_video)(&mut info) };
+        if code != 0 {
+            return Err(Error::Native(format!(
+                "video initialization failed: {code}"
+            )));
+        }
+        self.video = (resolution, fps);
+        Ok(())
+    }
+    fn source(&self, id: &str) -> Result<*mut ffi::obs_source_t> {
+        self.sources
+            .get(id)
+            .copied()
+            .ok_or_else(|| Error::NotFound(id.into()))
+    }
+    fn output_error(&self, output: *mut ffi::obs_output_t) -> String {
+        let p = unsafe { (self.lib.obs_output_get_last_error)(output) };
+        if p.is_null() {
+            "output failed".into()
+        } else {
+            unsafe { CStr::from_ptr(p).to_string_lossy().into_owned() }
+        }
+    }
+}
+impl StudioBackend for LibObsBackend {
+    fn source_peak_db(&self, source_id: &str) -> Option<f32> {
+        self.meters.get(source_id)?.peak()
+    }
+    fn select_scene(&mut self, scene_id: &str) -> Result<()> {
+        let scene = *self
+            .scenes
+            .get(scene_id)
+            .ok_or_else(|| Error::NotFound(scene_id.into()))?;
+        unsafe {
+            (self.lib.obs_set_output_source)(0, (self.lib.obs_scene_get_source)(scene));
+        }
+        Ok(())
+    }
+    fn update_filter(&mut self, source_id: &str, filter: &FilterSpec, enabled: bool) -> Result<()> {
+        let source = self.source(source_id)?;
+        let name = c(&filter.name)?;
+        let raw = unsafe { (self.lib.obs_source_get_filter_by_name)(source, name.as_ptr()) };
+        if raw.is_null() {
+            return Err(Error::NotFound(filter.name.clone()));
+        }
+        if enabled {
+            let data = Data::new(&self.lib, &filter.settings)?;
+            unsafe {
+                (self.lib.obs_source_update)(raw, data.raw);
+            }
+        } else {
+            unsafe {
+                (self.lib.obs_source_filter_remove)(source, raw);
+            }
+        }
+        unsafe {
+            (self.lib.obs_source_release)(raw);
+        }
+        Ok(())
+    }
+    fn name(&self) -> &str {
+        "libobs"
+    }
+    fn obs_version(&self) -> String {
+        self.lib.version_string()
+    }
+    fn create_scene(&mut self, scene: &SceneInfo) -> Result<()> {
+        let name = c(&scene.name)?;
+        let raw = unsafe { (self.lib.obs_scene_create)(name.as_ptr()) };
+        if raw.is_null() {
+            return Err(Error::Native("scene creation failed".into()));
+        }
+        if self.scenes.is_empty() {
+            unsafe {
+                (self.lib.obs_set_output_source)(0, (self.lib.obs_scene_get_source)(raw));
+            }
+        }
+        self.scenes.insert(scene.id.clone(), raw);
+        Ok(())
+    }
+    fn add_source(&mut self, scene_id: &str, item: &SceneItem) -> Result<()> {
+        let scene = *self
+            .scenes
+            .get(scene_id)
+            .ok_or_else(|| Error::NotFound(scene_id.into()))?;
+        let id = c(item.source.kind.obs_id())?;
+        let name = c(&item.source.name)?;
+        let data = Data::new(&self.lib, &item.source.settings)?;
+        let source = unsafe {
+            (self.lib.obs_source_create)(id.as_ptr(), name.as_ptr(), data.raw, ptr::null_mut())
+        };
+        if source.is_null() {
+            return Err(Error::Native(format!(
+                "source {} unavailable; module failures: {:?}",
+                item.source.kind.obs_id(),
+                self.module_failures
+            )));
+        }
+        let raw = unsafe { (self.lib.obs_scene_add)(scene, source) };
+        if raw.is_null() {
+            unsafe {
+                (self.lib.obs_source_release)(source);
+            }
+            return Err(Error::Native("scene add failed".into()));
+        }
+        self.sources.insert(item.source.id.clone(), source);
+        if let Some(meter) = SourceMeter::new(self.lib.clone(), source) {
+            self.meters.insert(item.source.id.clone(), meter);
+        }
+        self.items.insert(item.id.clone(), raw);
+        drop(data);
+        self.set_transform(&item.id, &item.transform)?;
+        self.set_audio_tracks(&item.source.id, &item.source.audio)
+    }
+    fn set_transform(&mut self, id: &str, t: &TransformSpec) -> Result<()> {
+        t.validate()?;
+        let raw = *self
+            .items
+            .get(id)
+            .ok_or_else(|| Error::NotFound(id.into()))?;
+        let crop = ffi::obs_sceneitem_crop {
+            left: t.crop.left as i32,
+            top: t.crop.top as i32,
+            right: t.crop.right as i32,
+            bottom: t.crop.bottom as i32,
+        };
+        unsafe {
+            (self.lib.obs_sceneitem_set_pos)(raw, &vec2(t.pos));
+            (self.lib.obs_sceneitem_set_scale)(raw, &vec2(t.scale));
+            (self.lib.obs_sceneitem_set_rot)(raw, t.rot);
+            (self.lib.obs_sceneitem_set_crop)(raw, &crop);
+            (self.lib.obs_sceneitem_set_bounds)(raw, &vec2(t.bounds));
+            (self.lib.obs_sceneitem_set_bounds_type)(
+                raw,
+                t.bounds_type.obs_value() as ffi::obs_bounds_type,
+            );
+            (self.lib.obs_sceneitem_set_visible)(raw, t.visible);
+            (self.lib.obs_sceneitem_set_order_position)(raw, t.order);
+        }
+        Ok(())
+    }
+    fn add_filter(&mut self, id: &str, filter: &FilterSpec) -> Result<()> {
+        let source = self.source(id)?;
+        let id = c(filter.kind.obs_id())?;
+        let name = c(&filter.name)?;
+        let data = Data::new(&self.lib, &filter.settings)?;
+        unsafe {
+            let raw =
+                (self.lib.obs_source_create)(id.as_ptr(), name.as_ptr(), data.raw, ptr::null_mut());
+            if raw.is_null() {
+                return Err(Error::Native(format!(
+                    "filter {} unavailable",
+                    filter.kind.obs_id()
+                )));
+            }
+            (self.lib.obs_source_filter_add)(source, raw);
+            (self.lib.obs_source_release)(raw);
+        }
+        Ok(())
+    }
+    fn set_audio_tracks(&mut self, id: &str, a: &AudioTrackConfig) -> Result<()> {
+        a.validate()?;
+        let source = self.source(id)?;
+        unsafe {
+            (self.lib.obs_source_set_audio_mixers)(source, tracks_to_mask(&a.tracks)?);
+            (self.lib.obs_source_set_volume)(source, a.linear_volume());
+            (self.lib.obs_source_set_muted)(source, a.muted);
+            (self.lib.obs_source_set_sync_offset)(source, a.sync_offset_ms * 1_000_000);
+        }
+        Ok(())
+    }
+    fn start_recording(&mut self, config: &RecordingConfig) -> Result<()> {
+        config.validate()?;
+        if self.output.is_some() {
+            return Err(Error::State("recording already active".into()));
+        }
+        if self.video != (config.resolution, config.fps) {
+            self.reset_video(config.resolution, config.fps)?;
+        }
+        std::fs::create_dir_all(config.output_path.parent().unwrap())?;
+        let settings = Data::new(
+            &self.lib,
+            &serde_json::json!({"path":config.output_path,"allow_overwrite":false}),
+        )?;
+        let output_id = c(match config.container {
+            RecordingContainer::HybridMp4 => "mp4_output",
+            RecordingContainer::Mkv => "ffmpeg_muxer",
+        })?;
+        let name = c("LogicCut Recording")?;
+        let raw = unsafe {
+            (self.lib.obs_output_create)(
+                output_id.as_ptr(),
+                name.as_ptr(),
+                settings.raw,
+                ptr::null_mut(),
+            )
+        };
+        if raw.is_null() {
+            return Err(Error::Native("recording output unavailable".into()));
+        }
+        let mut output = Output {
+            lib: self.lib.clone(),
+            raw,
+            encoders: vec![],
+        };
+        let encoder_id = c(config.encoder.obs_id())?;
+        let encoder_settings = Data::new(
+            &self.lib,
+            &serde_json::json!({"rate_control":"CBR","bitrate":12000,"keyint_sec":2,"preset":"veryfast"}),
+        )?;
+        unsafe {
+            let video = (self.lib.obs_video_encoder_create)(
+                encoder_id.as_ptr(),
+                name.as_ptr(),
+                encoder_settings.raw,
+                ptr::null_mut(),
+            );
+            if video.is_null() {
+                return Err(Error::Native(format!(
+                    "encoder {} unavailable on this GPU/runtime",
+                    config.encoder.obs_id()
+                )));
+            }
+            output.encoders.push(video);
+            (self.lib.obs_encoder_set_video)(video, (self.lib.obs_get_video)());
+            (self.lib.obs_output_set_video_encoder)(raw, video);
+            let aac = c("ffmpeg_aac")?;
+            for (index, track) in config.audio_tracks.iter().enumerate() {
+                let audio_name = c(&format!("Track {track}"))?;
+                let audio_settings = Data::new(&self.lib, &serde_json::json!({"bitrate":192}))?;
+                let audio = (self.lib.obs_audio_encoder_create)(
+                    aac.as_ptr(),
+                    audio_name.as_ptr(),
+                    audio_settings.raw,
+                    (*track - 1) as usize,
+                    ptr::null_mut(),
+                );
+                if audio.is_null() {
+                    return Err(Error::Native("AAC encoder unavailable".into()));
+                }
+                output.encoders.push(audio);
+                (self.lib.obs_encoder_set_audio)(audio, (self.lib.obs_get_audio)());
+                (self.lib.obs_output_set_audio_encoder)(raw, audio, index);
+            }
+            if !(self.lib.obs_output_start)(raw) {
+                return Err(Error::Native(self.output_error(raw)));
+            }
+        }
+        self.output = Some(output);
+        Ok(())
+    }
+    fn stop_recording(&mut self) -> Result<()> {
+        let output = self
+            .output
+            .as_ref()
+            .ok_or_else(|| Error::State("no recording output".into()))?;
+        unsafe {
+            (self.lib.obs_output_stop)(output.raw);
+        }
+        // OBS stops asynchronously. Retain every handle until finalization finishes.
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while unsafe { (self.lib.obs_output_active)(output.raw) } {
+            if Instant::now() >= deadline {
+                return Err(Error::Native(
+                    "recording is still finalizing; retry stop".into(),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.output.take();
+        Ok(())
+    }
+}
+impl Drop for LibObsBackend {
+    fn drop(&mut self) {
+        if self.output.is_some() && self.stop_recording().is_err() {
+            if let Some(output) = self.output.as_ref() {
+                unsafe {
+                    (self.lib.obs_output_force_stop)(output.raw);
+                }
+            }
+        }
+        self.output.take();
+        self.meters.clear();
+        unsafe {
+            (self.lib.obs_set_output_source)(0, ptr::null_mut());
+            for scene in self.scenes.values() {
+                (self.lib.obs_scene_release)(*scene);
+            }
+            for source in self.sources.values() {
+                (self.lib.obs_source_release)(*source);
+            }
+        }
+        // _session shuts down only after all resources above are released.
+    }
+}
+#[cfg(test)]
+mod meter_tests {
+    use super::*;
+    #[test]
+    fn audio_callback_reads_measured_peaks_and_sanitizes_json_values() {
+        let mut reading: Box<MeterReading> = Box::new(Mutex::new(None));
+        let param = (&mut *reading as *mut MeterReading).cast();
+        let mut peaks = [f32::NEG_INFINITY; 8];
+        peaks[0] = -25.;
+        peaks[1] = -12.;
+        unsafe {
+            meter_updated(param, std::ptr::null(), peaks.as_ptr(), std::ptr::null());
+        }
+        assert_eq!(reading.lock().unwrap().as_ref().unwrap().1, -12.);
+        peaks.fill(f32::NAN);
+        unsafe {
+            meter_updated(param, std::ptr::null(), peaks.as_ptr(), std::ptr::null());
+        }
+        assert_eq!(reading.lock().unwrap().as_ref().unwrap().1, -96.);
+    }
+}

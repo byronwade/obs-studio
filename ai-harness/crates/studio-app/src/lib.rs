@@ -1,0 +1,762 @@
+//! The OBS controller, MCP server and native session live on one owner thread.
+//! Tauri shares only an Arc<Mutex<Sender>>; no unsafe Send for native handles.
+use chrono::Utc;
+use libobs_sys::{ObsLibrary, ObsRuntimePaths};
+use logiccut_mcp::{
+    DispatchRequest, LogicCutRunner, McpServer, MockLogicCutRunner, ProcessLogicCutRunner,
+};
+use obs_bridge::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    path::PathBuf,
+    sync::{mpsc, Arc, Mutex},
+    time::Instant,
+};
+pub type StudioResult<T> = std::result::Result<T, String>;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuntimeStatus {
+    pub obs_version: String,
+    pub obs_dll_version: Option<String>,
+    pub obs_mode: String,
+    pub droidcam_detected: bool,
+    pub core_plugins: Vec<PathBuf>,
+    pub obs_running: bool,
+    pub fallback_reason: Option<String>,
+    pub logiccut_path: Option<PathBuf>,
+    pub logiccut_available: bool,
+}
+/// Read-only inventory; never controls obs64.exe or opens its devices.
+pub fn obs_process_running() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        match std::process::Command::new("tasklist.exe")
+            .args(["/FI", "IMAGENAME eq obs64.exe", "/FO", "CSV", "/NH"])
+            .creation_flags(0x08000000)
+            .output()
+        {
+            Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout)
+                .to_lowercase()
+                .contains("\"obs64.exe\""),
+            _ => true,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+fn allowed_logiccut_path(p: &std::path::Path) -> bool {
+    let text = p.to_string_lossy().replace('/', "\\").to_lowercase();
+    p.is_absolute()
+        && text.starts_with("c:\\")
+        && !text.contains("\\2026-12-11\\i-need-a-lot-of-videos\\logiccut")
+        && !text.contains("\\agent-tools\\rvm")
+}
+pub fn discover_runtime(headless: bool) -> RuntimeStatus {
+    let paths = ObsRuntimePaths::discover();
+    let (version, error) = match ObsLibrary::load_default() {
+        Ok(lib) => (Some(lib.version_string()), None),
+        Err(e) => (None, Some(e.to_string())),
+    };
+    let running = obs_process_running();
+    let mut r = RuntimeStatus {
+        obs_version: "33.0.3".into(),
+        obs_dll_version: version.clone(),
+        obs_mode: "mock_fallback".into(),
+        droidcam_detected: paths
+            .as_ref()
+            .is_ok_and(|p| p.droidcam_dll.is_file() && p.droidcam_data.is_dir()),
+        core_plugins: paths
+            .as_ref()
+            .ok()
+            .and_then(|p| p.core_plugins().ok())
+            .unwrap_or_default(),
+        obs_running: running,
+        fallback_reason: None,
+        logiccut_path: std::env::var_os("LOGICCUT_SCRIPT").map(PathBuf::from),
+        logiccut_available: false,
+    };
+    r.logiccut_available = r
+        .logiccut_path
+        .as_ref()
+        .is_some_and(|p| allowed_logiccut_path(p) && p.is_file());
+    r.fallback_reason = if headless || std::env::var("LOGICCUT_HEADLESS").as_deref() == Ok("1") {
+        Some("Headless/test mode; capture devices untouched".into())
+    } else if running {
+        Some("obs64.exe running or process inventory unavailable; capture devices untouched".into())
+    } else if std::env::var("LOGICCUT_NATIVE_OBS").as_deref() != Ok("1") {
+        Some("Native OBS requires LOGICCUT_NATIVE_OBS=1".into())
+    } else if version.as_deref() != Some("33.0.3") {
+        Some(error.unwrap_or_else(|| format!("Expected OBS 33.0.3, found {version:?}")))
+    } else if paths.is_err() || r.core_plugins.is_empty() {
+        Some("OBS core plugins unavailable".into())
+    } else {
+        None
+    };
+    r
+}
+enum Backend {
+    Mock(MockBackend),
+    Native(Box<LibObsBackend>),
+}
+macro_rules! forward {($name:ident($($arg:ident:$ty:ty),*)->$ret:ty)=>{
+ fn $name(&mut self,$($arg:$ty),*)->$ret{match self{Self::Mock(b)=>b.$name($($arg),*),Self::Native(b)=>b.$name($($arg),*)}}
+}}
+impl StudioBackend for Backend {
+    fn source_peak_db(&self, source_id: &str) -> Option<f32> {
+        match self {
+            Self::Mock(b) => b.source_peak_db(source_id),
+            Self::Native(b) => b.source_peak_db(source_id),
+        }
+    }
+    fn name(&self) -> &str {
+        match self {
+            Self::Mock(b) => b.name(),
+            Self::Native(b) => b.name(),
+        }
+    }
+    fn obs_version(&self) -> String {
+        match self {
+            Self::Mock(b) => b.obs_version(),
+            Self::Native(b) => b.obs_version(),
+        }
+    }
+    forward!(create_scene(scene:&SceneInfo)->obs_bridge::Result<()>);
+    forward!(select_scene(scene:&str)->obs_bridge::Result<()>);
+    forward!(add_source(scene:&str,item:&SceneItem)->obs_bridge::Result<()>);
+    forward!(set_transform(item:&str,transform:&TransformSpec)->obs_bridge::Result<()>);
+    forward!(add_filter(source:&str,filter:&FilterSpec)->obs_bridge::Result<()>);
+    forward!(update_filter(source:&str,filter:&FilterSpec,enabled:bool)->obs_bridge::Result<()>);
+    forward!(set_audio_tracks(source:&str,config:&AudioTrackConfig)->obs_bridge::Result<()>);
+    forward!(start_recording(config:&RecordingConfig)->obs_bridge::Result<()>);
+    forward!(stop_recording()->obs_bridge::Result<()>);
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub target: String,
+    pub status: String,
+    pub duration_ms: u64,
+    pub input: Value,
+    pub output: Value,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StudioBootstrap {
+    #[serde(flatten)]
+    pub runtime: RuntimeStatus,
+    pub active_scene: String,
+    pub active_scene_index: usize,
+    pub scenes: Vec<SceneInfo>,
+    pub sources: Vec<SourceInfo>,
+    pub audio_tracks: Value,
+    pub recording: Option<RecordingStatus>,
+    pub handoffs: Value,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PromptResult {
+    pub assistant_reply: String,
+    pub tool_calls: Vec<ToolCall>,
+    pub state: StudioBootstrap,
+}
+struct AsyncRunner {
+    jobs: Arc<Mutex<Value>>,
+    script: Option<PathBuf>,
+}
+impl LogicCutRunner for AsyncRunner {
+    fn run(&mut self, request: DispatchRequest) -> StudioResult<Value> {
+        let script=self.script.clone().filter(|p|allowed_logiccut_path(p)&&p.is_file()).ok_or("Set LOGICCUT_SCRIPT to an authorized existing lc.py outside protected production trees")?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let receipt = json!({"job_id":id,"status":"queued","request":request});
+        self.jobs.lock().map_err(|e| e.to_string())?[&id] = receipt.clone();
+        let jobs = self.jobs.clone();
+        let python = std::env::var_os("LOGICCUT_PYTHON").unwrap_or_else(|| "python".into());
+        std::thread::spawn(move || {
+            let result = ProcessLogicCutRunner::new(PathBuf::from(python), script).run(request);
+            if let Ok(mut j) = jobs.lock() {
+                j[&id]["status"] = json!(if result.is_ok() { "complete" } else { "failed" });
+                j[&id]["result"] = match result {
+                    Ok(v) => v,
+                    Err(e) => json!({"error":e}),
+                };
+            }
+        });
+        Ok(receipt)
+    }
+}
+struct BoxRunner(Box<dyn LogicCutRunner + Send>);
+impl LogicCutRunner for BoxRunner {
+    fn run(&mut self, r: DispatchRequest) -> StudioResult<Value> {
+        self.0.run(r)
+    }
+}
+struct Inner {
+    server: McpServer<Backend, BoxRunner>,
+    runtime: RuntimeStatus,
+    active: usize,
+    jobs: Arc<Mutex<Value>>,
+    events: Option<Arc<dyn Fn(ToolCall) + Send + Sync>>,
+}
+impl Inner {
+    fn snapshot(&self) -> StudioBootstrap {
+        let scenes = self.server.controller.list_scenes();
+        StudioBootstrap {
+            runtime: self.runtime.clone(),
+            active_scene: scenes[self.active].name.clone(),
+            active_scene_index: self.active,
+            sources: scenes[self.active]
+                .items
+                .iter()
+                .map(|i| i.source.clone())
+                .collect(),
+            scenes,
+            audio_tracks: json!([{"track":1,"name":"Shure MV7+"},{"track":2,"name":"Desktop"},{"track":3,"name":"Full Mix"},{"track":4,"name":"Spare"},{"track":5,"name":"Spare"},{"track":6,"name":"Spare"}]),
+            recording: self.server.controller.recording_status(),
+            handoffs: self.jobs.lock().map(|v| v.clone()).unwrap_or(json!({})),
+        }
+    }
+    fn scene(&self, name: &str) -> StudioResult<SceneInfo> {
+        self.server
+            .controller
+            .list_scenes()
+            .into_iter()
+            .find(|s| s.name == name || s.id == name)
+            .ok_or_else(|| format!("Scene not found: {name}"))
+    }
+    fn item(&self, scene: &str, source: &str) -> StudioResult<SceneItem> {
+        self.scene(scene)?
+            .items
+            .into_iter()
+            .find(|i| i.source.name == source || i.source.id == source || i.id == source)
+            .ok_or_else(|| format!("Source not found: {source}"))
+    }
+    fn tool(&mut self, name: &str, target: &str, input: Value) -> ToolCall {
+        let start = Instant::now();
+        let id = uuid::Uuid::new_v4().to_string();
+        if let Some(sink) = &self.events {
+            sink(ToolCall {
+                id: id.clone(),
+                name: name.into(),
+                target: target.into(),
+                status: "running".into(),
+                duration_ms: 0,
+                input: input.clone(),
+                output: Value::Null,
+            });
+        }
+        let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":input}});
+        let response: Value =
+            serde_json::from_str(&self.server.handle_request(&request.to_string()).unwrap())
+                .unwrap();
+        let failed = response.get("error").is_some() || response["result"]["isError"] == true;
+        let card = ToolCall {
+            id,
+            name: name.into(),
+            target: target.into(),
+            status: if failed { "failed" } else { "complete" }.into(),
+            duration_ms: start.elapsed().as_millis() as u64,
+            input,
+            output: if response.get("error").is_some() {
+                response["error"].clone()
+            } else {
+                response["result"]["structuredContent"]["data"].clone()
+            },
+        };
+        if let Some(sink) = &self.events {
+            sink(card.clone());
+        }
+        card
+    }
+    fn call(&mut self, name: &str, target: &str, input: Value) -> StudioResult<Value> {
+        let c = self.tool(name, target, input);
+        if c.status == "failed" {
+            Err(c.output.to_string())
+        } else {
+            Ok(c.output)
+        }
+    }
+    fn select(&mut self, name: &str) -> StudioResult<Value> {
+        let scene = self.scene(name)?;
+        self.call(
+            "obs_select_scene",
+            &scene.name,
+            json!({"scene_id":scene.id}),
+        )?;
+        self.active = self
+            .server
+            .controller
+            .list_scenes()
+            .iter()
+            .position(|s| s.id == scene.id)
+            .unwrap();
+        Ok(json!({"active_scene":scene.name,"active_scene_index":self.active}))
+    }
+    fn filter(
+        &mut self,
+        scene: &str,
+        source: &str,
+        name: &str,
+        kind: &str,
+        mut settings: Value,
+    ) -> StudioResult<Value> {
+        let item = self.item(scene, source)?;
+        let enabled = settings
+            .as_object_mut()
+            .and_then(|o| o.remove("_enabled"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let kind = filter_kind(kind)?;
+        if item.source.filters.iter().any(|f| f.name == name) {
+            return self.call("obs_update_filter", source, json!({"source_id":item.source.id,"filter":{"name":name,"kind":kind,"settings":settings},"enabled":enabled}));
+        }
+        if !enabled {
+            return Ok(json!(item.source));
+        }
+        self.call(
+            "obs_add_filter",
+            source,
+            json!({"source_id":item.source.id,"name":name,"kind":kind,"settings":settings}),
+        )
+    }
+    fn recording_config(
+        output: Option<String>,
+        encoder: Option<String>,
+        container: Option<String>,
+        tracks: Option<Vec<u8>>,
+    ) -> StudioResult<RecordingConfig> {
+        let container = container.unwrap_or_else(|| "hybrid_mp4".into());
+        let ext = if container == "mkv" { "mkv" } else { "mp4" };
+        let path = output.map(PathBuf::from).unwrap_or_else(|| {
+            std::env::temp_dir()
+                .join("logiccut-studio-recordings")
+                .join(format!("take-{}.{}", uuid::Uuid::new_v4(), ext))
+        });
+        let config:RecordingConfig=serde_json::from_value(json!({"output_path":path,"encoder":encoder.unwrap_or_else(||"x264".into()),"container":container,"audio_tracks":tracks.unwrap_or_else(||(1..=6).collect()),"fps":30,"resolution":[1920,1080]})).map_err(|e|e.to_string())?;
+        config.validate().map_err(|e| e.to_string())?;
+        if let Some(parent) = config.output_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        Ok(config)
+    }
+    fn dispatch_input(&self, command: &str, payload: Value) -> StudioResult<Value> {
+        if !payload.is_object() {
+            return Err("payload must be an object".into());
+        }
+        let mut input = payload;
+        input["command"] = json!(command);
+        let _: DispatchRequest =
+            serde_json::from_value(input.clone()).map_err(|e| e.to_string())?;
+        Ok(input)
+    }
+    fn preview(&self) -> Value {
+        let s = self.snapshot();
+        let levels = (1..=6).map(|track| {
+            let peaks = s.scenes[self.active].items.iter()
+                .filter(|i|i.source.audio.tracks.contains(&track) && !i.source.audio.muted)
+                .filter_map(|i|self.server.controller.backend().source_peak_db(&i.source.id)).collect::<Vec<_>>();
+            json!({"track":track,"db":peaks.iter().copied().fold(-96.0f32,f32::max),"available":!peaks.is_empty(),"measurement":"maximum_routed_source_peak_dbfs"})
+        }).collect::<Vec<_>>();
+        json!({"timestamp_ms":Utc::now().timestamp_millis(),"scene":s.active_scene,"width":1920,"height":1080,"fps":30,"obs_mode":s.runtime.obs_mode,"recording":s.recording,
+  "audio_levels_db":levels,"layers":s.scenes[self.active].items,"handoffs":s.handoffs,"telemetry_note":"Live controller layers and measured routed source peaks; unavailable or stale audio samples are explicitly flagged"})
+    }
+}
+pub fn source_kind(kind: &str) -> StudioResult<SourceKind> {
+    Ok(match kind.to_lowercase().as_str() {
+        "camera" | "camera_dshow" => SourceKind::CameraDshow,
+        "droidcam" | "droid_cam" => SourceKind::DroidCam,
+        "display" | "display_capture" => SourceKind::DisplayCapture,
+        "window" | "window_capture" => SourceKind::WindowCapture,
+        "browser" => SourceKind::Browser,
+        "media" => SourceKind::Media,
+        "image" => SourceKind::Image,
+        "color" => SourceKind::Color,
+        "text" => SourceKind::Text,
+        "audio" | "audio_input" => SourceKind::AudioInput,
+        "audio_output" => SourceKind::AudioOutput,
+        _ => return Err(format!("Unsupported source kind: {kind}")),
+    })
+}
+pub fn filter_kind(kind: &str) -> StudioResult<FilterKind> {
+    Ok(match kind.to_lowercase().replace([' ', '_'], "").as_str() {
+        "chroma" | "chromakey" => FilterKind::ChromaKey,
+        "lut" => FilterKind::Lut,
+        "colorgrade" | "colorcorrection" => FilterKind::ColorCorrection,
+        "noisesuppress" => FilterKind::NoiseSuppress,
+        "compressor" => FilterKind::Compressor,
+        "croppad" => FilterKind::CropPad,
+        _ => return Err(format!("Unsupported filter: {kind}")),
+    })
+}
+fn seed(controller: &mut ObsController<Backend>) -> StudioResult<()> {
+    let scenes: Value =
+        serde_json::from_str(include_str!("seed.json")).map_err(|e| e.to_string())?;
+    for s in scenes.as_array().unwrap() {
+        let scene = controller
+            .create_scene(s["name"].as_str().unwrap())
+            .map_err(|e| e.to_string())?;
+        let mut ordered = s["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .collect::<Vec<_>>();
+        ordered.sort_by_key(|(_, source)| source["kind"] != "color");
+        for (ui_index, source) in ordered {
+            let kind = source_kind(source["kind"].as_str().unwrap())?;
+            let item=controller.add_source(&scene.id,source["name"].as_str().unwrap(),kind,json!({"studio_ui_id":source["id"],"studio_label":source["label"],"studio_index":ui_index,"studio_box":source["box"],"color":4280032592u32,"width":1920,"height":1080,"text":"LEAKS & LOGIC"})).map_err(|e|e.to_string())?;
+            let b = source["box"].as_array().unwrap();
+            controller
+                .set_transform(
+                    &item.id,
+                    TransformSpec {
+                        pos: [b[0].as_f64().unwrap() as f32, b[1].as_f64().unwrap() as f32],
+                        bounds: [b[2].as_f64().unwrap() as f32, b[3].as_f64().unwrap() as f32],
+                        bounds_type: BoundsType::ScaleInner,
+                        visible: source["visible"].as_bool().unwrap(),
+                        order: item.transform.order,
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+            for f in source["filters"].as_array().unwrap() {
+                let name = f.as_str().unwrap();
+                if name == "RVM" {
+                    continue;
+                }
+                controller
+                    .add_filter(
+                        &item.source.id,
+                        FilterSpec {
+                            name: name.into(),
+                            kind: filter_kind(name)?,
+                            settings: if name == "Chroma Key" {
+                                json!({"key_color_type":"green","similarity":400})
+                            } else {
+                                json!({})
+                            },
+                        },
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            controller
+                .set_audio_tracks(
+                    &item.source.id,
+                    AudioTrackConfig {
+                        tracks: vec![1, 2, 3],
+                        ..Default::default()
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    for (i, name) in [
+        "Shure MV7+",
+        "Desktop",
+        "Full Mix",
+        "Spare",
+        "Spare",
+        "Spare",
+    ]
+    .iter()
+    .enumerate()
+    {
+        controller
+            .set_track_name(i as u8 + 1, name)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+type Job = Box<dyn FnOnce(&mut Inner) + Send>;
+#[derive(Clone)]
+pub struct StudioState {
+    sender: Arc<Mutex<mpsc::Sender<Job>>>,
+}
+impl StudioState {
+    pub fn production() -> StudioResult<Self> {
+        Self::launch(false, None)
+    }
+    pub fn mock() -> StudioResult<Self> {
+        Self::with_runner(MockLogicCutRunner::default())
+    }
+    pub fn with_runner(runner: impl LogicCutRunner + Send + 'static) -> StudioResult<Self> {
+        Self::launch(true, Some(Box::new(runner)))
+    }
+    fn launch(
+        headless: bool,
+        runner: Option<Box<dyn LogicCutRunner + Send>>,
+    ) -> StudioResult<Self> {
+        let (tx, rx) = mpsc::channel::<Job>();
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("logiccut-obs-owner".into())
+            .spawn(move || {
+                let mut runtime = discover_runtime(headless);
+                let backend = if runtime.fallback_reason.is_none() {
+                    match LibObsBackend::load_default() {
+                        Ok(b) => {
+                            runtime.obs_mode = "native".into();
+                            Backend::Native(Box::new(b))
+                        }
+                        Err(e) => {
+                            runtime.fallback_reason =
+                                Some(format!("Native initialization failed: {e}"));
+                            Backend::Mock(MockBackend::default())
+                        }
+                    }
+                } else {
+                    Backend::Mock(MockBackend::default())
+                };
+                let mut controller = ObsController::new(backend);
+                if let Err(e) = seed(&mut controller) {
+                    if runtime.obs_mode == "native" {
+                        drop(controller);
+                        runtime.obs_mode = "mock_fallback".into();
+                        runtime.fallback_reason =
+                            Some(format!("Native source/device initialization failed: {e}"));
+                        controller = ObsController::new(Backend::Mock(MockBackend::default()));
+                        if let Err(e) = seed(&mut controller) {
+                            let _ = ready_tx.send(Err(e));
+                            return;
+                        }
+                    } else {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                }
+                let jobs = Arc::new(Mutex::new(json!({})));
+                let runner = runner.unwrap_or_else(|| {
+                    Box::new(AsyncRunner {
+                        jobs: jobs.clone(),
+                        script: runtime.logiccut_path.clone(),
+                    })
+                });
+                let mut inner = Inner {
+                    server: McpServer::new(controller, BoxRunner(runner)),
+                    runtime,
+                    active: 0,
+                    jobs,
+                    events: None,
+                };
+                let _ = ready_tx.send(Ok(()));
+                for job in rx {
+                    job(&mut inner)
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        ready_rx.recv().map_err(|e| e.to_string())??;
+        Ok(Self {
+            sender: Arc::new(Mutex::new(tx)),
+        })
+    }
+    fn execute<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Inner) -> StudioResult<T> + Send + 'static,
+    ) -> StudioResult<T> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.sender
+            .lock()
+            .map_err(|e| e.to_string())?
+            .send(Box::new(move |i| {
+                let _ = tx.send(f(i));
+            }))
+            .map_err(|e| e.to_string())?;
+        rx.recv().map_err(|e| e.to_string())?
+    }
+    pub fn set_tool_events(
+        &self,
+        sink: impl Fn(ToolCall) + Send + Sync + 'static,
+    ) -> StudioResult<()> {
+        self.execute(move |i| {
+            i.events = Some(Arc::new(sink));
+            Ok(())
+        })
+    }
+    pub fn bootstrap(&self) -> StudioResult<StudioBootstrap> {
+        self.execute(|i| Ok(i.snapshot()))
+    }
+    pub fn list_scenes(&self) -> StudioResult<Value> {
+        self.execute(|i|{let s=i.snapshot();Ok(json!({"scenes":s.scenes,"active_scene":s.active_scene,"active_scene_index":s.active_scene_index}))})
+    }
+    pub fn create_scene(&self, name: String) -> StudioResult<Value> {
+        self.execute(move |i| i.call("obs_create_scene", &name, json!({"name":name})))
+    }
+    pub fn select_scene(&self, name: String) -> StudioResult<Value> {
+        self.execute(move |i| i.select(&name))
+    }
+    pub fn add_source(
+        &self,
+        scene: String,
+        name: String,
+        kind: String,
+        settings: Option<Value>,
+    ) -> StudioResult<Value> {
+        self.execute(move|i|{let s=i.scene(&scene)?;let kind=source_kind(&kind)?;i.call("obs_add_source",&name,json!({"scene_id":s.id,"name":name,"kind":kind,"settings":settings.unwrap_or(json!({}))}))})
+    }
+    pub fn set_transform(
+        &self,
+        scene: String,
+        source: String,
+        transform: Value,
+    ) -> StudioResult<Value> {
+        self.execute(move |i| {
+            let item = i.item(&scene, &source)?;
+            if !transform.is_object() {
+                return Err("transform must be an object".into());
+            }
+            let mut merged = json!(item.transform);
+            for (k, v) in transform.as_object().unwrap() {
+                merged[k] = v.clone()
+            }
+            i.call(
+                "obs_set_transform",
+                &source,
+                json!({"item_id":item.id,"transform":merged}),
+            )
+        })
+    }
+    pub fn add_filter(
+        &self,
+        scene: String,
+        source: String,
+        name: String,
+        kind: String,
+        settings: Option<Value>,
+    ) -> StudioResult<Value> {
+        self.execute(move |i| {
+            i.filter(&scene, &source, &name, &kind, settings.unwrap_or(json!({})))
+        })
+    }
+    pub fn set_audio_tracks(
+        &self,
+        source: String,
+        tracks: Vec<u8>,
+        volume_db: Option<f32>,
+        muted: Option<bool>,
+    ) -> StudioResult<Value> {
+        self.execute(move |i| {
+            let s = i
+                .server
+                .controller
+                .list_scenes()
+                .into_iter()
+                .flat_map(|s| s.items)
+                .find(|s| s.source.id == source || s.source.name == source)
+                .ok_or("Audio source not found")?
+                .source;
+            let mut config = s.audio;
+            config.tracks = tracks;
+            if let Some(v) = volume_db {
+                config.volume_db = v
+            }
+            if let Some(v) = muted {
+                config.muted = v
+            }
+            i.call(
+                "obs_set_audio_tracks",
+                &source,
+                json!({"source_id":s.id,"config":config}),
+            )
+        })
+    }
+    pub fn export_scene_collection(&self) -> StudioResult<Value> {
+        self.execute(|i| i.call("obs_export_scene_collection", "Studio", json!({})))
+    }
+    pub fn start_recording(
+        &self,
+        output_path: Option<String>,
+        encoder: Option<String>,
+        container: Option<String>,
+        tracks: Option<Vec<u8>>,
+    ) -> StudioResult<Value> {
+        self.execute(move |i| {
+            let config = Inner::recording_config(output_path, encoder, container, tracks)?;
+            i.call("obs_start_recording", "Take", json!({"config":config}))
+        })
+    }
+    pub fn stop_recording(&self, auto_handoff: Option<bool>) -> StudioResult<Value> {
+        self.execute(move|i|{let status=i.call("obs_stop_recording","Take + studio manifest",json!({}))?;if auto_handoff.unwrap_or(false){let handoff=i.tool("logiccut_dispatch","LogicCut",json!({"command":"intake","recording":status["config"]["output_path"],"manifest":status["manifest_path"]}));return Ok(json!({"recording":status,"handoff":handoff}))}Ok(status)})
+    }
+    pub fn handoff_to_logiccut(&self, command: String, payload: Value) -> StudioResult<Value> {
+        self.execute(move |i| {
+            let input = i.dispatch_input(&command, payload)?;
+            i.call("logiccut_dispatch", "LogicCut", input)
+        })
+    }
+    pub fn live_preview_frame(&self) -> StudioResult<Value> {
+        self.execute(|i| Ok(i.preview()))
+    }
+    pub fn run_ai_prompt(&self, prompt: String) -> StudioResult<PromptResult> {
+        self.execute(move |i| i.prompt(prompt))
+    }
+}
+mod commands;
+mod prompts;
+pub use commands::*;
+
+mod headless;
+pub use headless::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn production_runner_is_nonblocking_and_records_completion_and_exact_argv() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("lc.py");
+        std::fs::write(
+            &script,
+            "import sys,json,time\ntime.sleep(0.3)\nprint(json.dumps(sys.argv))\n",
+        )
+        .unwrap();
+        let jobs = Arc::new(Mutex::new(json!({})));
+        let mut runner = AsyncRunner {
+            jobs: jobs.clone(),
+            script: Some(script.clone()),
+        };
+        let start = Instant::now();
+        let request:DispatchRequest=serde_json::from_value(json!({"command":"editing_craft","recording":"C:\\Temp\\take.mkv","manifest":"C:\\Temp\\take.studio.json","args":["--preset","studio ; literal"]})).unwrap();
+        let receipt = runner.run(request).unwrap();
+        assert!(
+            start.elapsed().as_millis() < 250,
+            "Dispatch waited for the process"
+        );
+        assert_eq!(receipt["status"], "queued");
+        let id = receipt["job_id"].as_str().unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let state = jobs.lock().unwrap()[id].clone();
+            if state["status"] != "queued" {
+                assert_eq!(state["status"], "complete", "{state}");
+                let argv: Value =
+                    serde_json::from_str(state["result"]["stdout"].as_str().unwrap().trim())
+                        .unwrap();
+                assert_eq!(
+                    argv,
+                    json!([
+                        script,
+                        "editing_craft",
+                        "C:\\Temp\\take.mkv",
+                        "--studio-manifest",
+                        "C:\\Temp\\take.studio.json",
+                        "--preset",
+                        "studio ; literal"
+                    ])
+                );
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    #[test]
+    fn unavailable_production_runner_is_an_explicit_error() {
+        let mut runner = AsyncRunner {
+            jobs: Arc::new(Mutex::new(json!({}))),
+            script: None,
+        };
+        let r = serde_json::from_value(json!({"command":"intake"})).unwrap();
+        assert!(runner.run(r).is_err());
+    }
+}

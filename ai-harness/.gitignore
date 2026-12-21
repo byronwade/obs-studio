@@ -1,0 +1,4 @@
+/target/
+/crates/studio-app/gen/
+**/__pycache__/
+phase2-*.log

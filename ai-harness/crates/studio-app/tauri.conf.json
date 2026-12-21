@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "LogicCut Studio",
+  "version": "0.1.0",
+  "identifier": "com.byronwade.logiccut-studio",
+  "build": {
+    "frontendDist": "../../studio-ui"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "LogicCut Studio",
+        "url": "prototype.html",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "resizable": true,
+        "decorations": true,
+        "backgroundColor": "#0B0C0E"
+      }
+    ],
+    "security": {
+      "capabilities": [
+        "default"
+      ],
+      "csp": "default-src 'self' data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:"
+    },
+    "withGlobalTauri": true
+  },
+  "bundle": {
+    "active": false,
+    "icon": [
+      "icons/icon.ico"
+    ]
+  }
+}

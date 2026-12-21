@@ -1,0 +1,147 @@
+{
+  "verified_utc": "2026-12-21T03:17:08.945708+00:00",
+  "passed": true,
+  "commands": [
+    {
+      "command": "cargo test --workspace",
+      "exit_code": 0,
+      "passed": 30,
+      "failures": 0
+    },
+    {
+      "command": "cargo build --bin logiccut-studio",
+      "exit_code": 0
+    },
+    {
+      "command": "python scripts/verify_ui.py",
+      "exit_code": 0,
+      "layout_checks": 46,
+      "occlusion_checks": 43,
+      "html_errors": [],
+      "browser_errors": [],
+      "external_requests": []
+    },
+    {
+      "command": "python scripts/verify_bridge.py",
+      "exit_code": 0,
+      "result": {
+        "passed": true,
+        "errors": [],
+        "external_requests": [],
+        "rust_calls": 37,
+        "commands": [
+          "studio_add_filter",
+          "studio_bootstrap",
+          "studio_live_preview_frame",
+          "studio_run_ai_prompt",
+          "studio_select_scene",
+          "studio_set_audio_tracks",
+          "studio_set_transform",
+          "studio_start_recording",
+          "studio_stop_recording"
+        ]
+      }
+    },
+    {
+      "command": "python scripts/verify_desktop.py",
+      "exit_code": 0,
+      "result": {
+        "passed": true,
+        "url": "http://tauri.localhost/prototype.html",
+        "invoke": true,
+        "streamed_events": 2,
+        "browser_errors": [],
+        "external_requests": [],
+        "desktop_sizes": 3
+      }
+    }
+  ],
+  "executable": "C:\\Users\\bcw19\\Documents\\Codex\\logiccut-obs-studio\\ai-harness\\target\\debug\\logiccut-studio.exe",
+  "executable_sha256": "57838b356cf0f8c9c9799122ca43c25e17402e718176c78887f78f488a988102",
+  "source_sha256": {
+    "studio-ui/prototype.html": "f30fb140cfafc633961102679af4ab8d6c76e70ccb881a26f3a9574142fc3bf0",
+    "Cargo.toml": "5a510baf0c97339c851e1271cf2d9fdefeb923d5abc97c31cf75433c21a98103",
+    "Cargo.lock": "6ece11d42fa1d2551f5144d9a57994a9a87cd444ce1416eb664a0890ddcda61d",
+    "crates/studio-app/src/commands.rs": "56e0f163d203e9c014345b5eea0470e84234ac64065053f586c9fc7bed3ac988",
+    "crates/studio-app/src/headless.rs": "71f76e9ba1c6a355ee19a4823dbbd5ab8aeef48d5912a3d0c671a7030690b4bd",
+    "crates/studio-app/src/lib.rs": "3ba7b5df441aaf39a97aabefdf3104b0d0289b840f10c3a34771a963a866afbf",
+    "crates/studio-app/src/main.rs": "2c2d6a95cfc8e372a65b24ff0b08f928e704db7dc853e56f2da6eb7af76d78e4",
+    "crates/studio-app/src/prompts.rs": "02e78054a870b0a5c39b69c229fea6cc89a96c635cf48f5575c107c084b7300d",
+    "crates/studio-app/src/seed.json": "00bd7dd206103309542d003394b51bf08f9a401ffbaca090afcc8e6bff68dc09",
+    "crates/obs-bridge/src/backend.rs": "3eb1a8025984d08fe14e7891a085ec35d1484bfed53a572bd8cfadec1aeafcab",
+    "crates/obs-bridge/src/lib.rs": "25e9452eb60243887b35611f5a3ad3a035bdc711f8eb9a10588ec98530e4e1eb",
+    "crates/obs-bridge/src/models.rs": "9423a054f2f43365dfa49572119897975a0ca5b3d2f6c4eb2496ea4fe907162b",
+    "crates/obs-bridge/src/native.rs": "777aa65def23856c955360bf76e1df7c929e59b0e29b410ae4eaa124722637d2",
+    "crates/libobs-sys/src/loader.rs": "44f65417b6fc678a1675ac822234a6a4240de21a7743e087f61002c397422b43"
+  },
+  "runtime_probe": {
+    "obs_version": "33.0.3",
+    "obs_dll_version": "33.0.3",
+    "obs_mode": "mock_fallback",
+    "obs_running": true,
+    "droidcam_detected": true,
+    "fallback_reason": "Headless/test mode; capture devices untouched",
+    "logiccut_path": null,
+    "logiccut_available": false
+  },
+  "c_free_bytes": 43971330048,
+  "c_free_gib": 40.95,
+  "shared_workspace_target": true,
+  "nested_target": false,
+  "node_modules": false,
+  "all_git_changes_under_ai_harness": true,
+  "git_status": [
+    " A ai-harness/.cargo/config.toml",
+    "AM ai-harness/.gitignore",
+    "AM ai-harness/Cargo.lock",
+    "AM ai-harness/Cargo.toml",
+    " A ai-harness/PHASE2-VERIFICATION.json",
+    " A ai-harness/PHASE2.md",
+    "A  ai-harness/README.md",
+    " A ai-harness/REDESIGN-TODO.md",
+    " A ai-harness/REDESIGN-VERIFICATION.json",
+    " A ai-harness/REDESIGN-VERIFICATION.md",
+    "A  ai-harness/TODO.md",
+    "A  ai-harness/VERIFICATION.md",
+    "A  ai-harness/crates/libobs-sys/Cargo.toml",
+    "A  ai-harness/crates/libobs-sys/build.rs",
+    "A  ai-harness/crates/libobs-sys/src/lib.rs",
+    "AM ai-harness/crates/libobs-sys/src/loader.rs",
+    "A  ai-harness/crates/logiccut-mcp/Cargo.toml",
+    "AM ai-harness/crates/logiccut-mcp/src/lib.rs",
+    "A  ai-harness/crates/logiccut-mcp/src/main.rs",
+    "A  ai-harness/crates/logiccut-mcp/src/runner.rs",
+    "AM ai-harness/crates/logiccut-mcp/tests/rpc.rs",
+    "A  ai-harness/crates/obs-bridge/Cargo.toml",
+    "AM ai-harness/crates/obs-bridge/src/backend.rs",
+    "AM ai-harness/crates/obs-bridge/src/lib.rs",
+    "A  ai-harness/crates/obs-bridge/src/models.rs",
+    "AM ai-harness/crates/obs-bridge/src/native.rs",
+    "A  ai-harness/crates/obs-bridge/tests/studio.rs",
+    " A ai-harness/crates/studio-app/Cargo.toml",
+    " A ai-harness/crates/studio-app/build.rs",
+    " A ai-harness/crates/studio-app/capabilities/default.json",
+    " A ai-harness/crates/studio-app/icons/icon.ico",
+    " A ai-harness/crates/studio-app/icons/icon.png",
+    " A ai-harness/crates/studio-app/src/commands.rs",
+    " A ai-harness/crates/studio-app/src/headless.rs",
+    " A ai-harness/crates/studio-app/src/lib.rs",
+    " A ai-harness/crates/studio-app/src/main.rs",
+    " A ai-harness/crates/studio-app/src/prompts.rs",
+    " A ai-harness/crates/studio-app/src/seed.json",
+    " A ai-harness/crates/studio-app/tauri.conf.json",
+    " A ai-harness/crates/studio-app/tests/ipc.rs",
+    " A ai-harness/scripts/verify_bridge.py",
+    " A ai-harness/scripts/verify_desktop.py",
+    "A  ai-harness/scripts/verify_phase1.py",
+    "AM ai-harness/scripts/verify_ui.py",
+    " A ai-harness/studio-ui/prototype-v1-backup.html",
+    "AM ai-harness/studio-ui/prototype.html"
+  ],
+  "ui_artifacts": "C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-zen-ui-0sus2ywa",
+  "limitations": [
+    "Physical native capture/encoder operation was not exercised; tests and desktop verification deliberately use mock fallback to preserve capture-device ownership.",
+    "Structured preview reflects controller layers and live measured source-peak telemetry; it does not expose a raw libobs framebuffer.",
+    "Production LogicCut dispatch requires an explicitly authorized LOGICCUT_SCRIPT; tests exercise the real process runner with an isolated fixture."
+  ]
+}

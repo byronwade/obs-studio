@@ -1,0 +1,1734 @@
+{
+  "verified_utc": "2026-12-21T02:21:09.928989+00:00",
+  "passed": 19,
+  "failed": 0,
+  "all_command_receipts_pass": true,
+  "changes_confined_to": "ai-harness/",
+  "temporary_artifacts": "C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-v9rwxx2n",
+  "receipts": [
+    {
+      "job": "48697513-ee33-4d30-980c-f2464c033d75",
+      "argv": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "cwd": "C:\\Users\\bcw19\\Documents\\Codex\\logiccut-obs-studio\\ai-harness",
+      "started_utc": "2026-12-21T02:20:21.992253+00:00",
+      "status": "complete",
+      "exit_code": 0,
+      "stopped_utc": "2026-12-21T02:20:22.301534+00:00",
+      "duration_seconds": 0.297,
+      "stdout": {
+        "path": "C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-v9rwxx2n\\format.stdout.txt",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "captured_text": ""
+      },
+      "stderr": {
+        "path": "C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-v9rwxx2n\\format.stderr.txt",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "captured_text": ""
+      }
+    },
+    {
+      "job": "e2e9b7c9-5b1c-44a0-8765-955012eefba8",
+      "argv": [
+        "cargo",
+        "clippy",
+        "--workspace",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "cwd": "C:\\Users\\bcw19\\Documents\\Codex\\logiccut-obs-studio\\ai-harness",
+      "started_utc": "2026-12-21T02:20:22.303050+00:00",
+      "status": "complete",
+      "exit_code": 0,
+      "stopped_utc": "2026-12-21T02:20:23.281881+00:00",
+      "duration_seconds": 0.985,
+      "stdout": {
+        "path": "C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-v9rwxx2n\\clippy.stdout.txt",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "captured_text": ""
+      },
+      "stderr": {
+        "path": "C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-v9rwxx2n\\clippy.stderr.txt",
+        "sha256": "e68dbb831082090d6aab9641584d06498d66907f4c3e3d2d36c4824da23e94c8",
+        "captured_text": "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.72s\n"
+      }
+    },
+    {
+      "job": "8617aa82-3990-4dfd-ae58-e637d7a97f2e",
+      "argv": [
+        "cargo",
+        "test",
+        "--workspace"
+      ],
+      "cwd": "C:\\Users\\bcw19\\Documents\\Codex\\logiccut-obs-studio\\ai-harness",
+      "started_utc": "2026-12-21T02:20:23.291378+00:00",
+      "status": "complete",
+      "exit_code": 0,
+      "stopped_utc": "2026-12-21T02:20:25.455878+00:00",
+      "duration_seconds": 2.156,
+      "stdout": {
+        "path": "C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-v9rwxx2n\\workspace-tests.stdout.txt",
+        "sha256": "34581a051d04011c3326841c13b5e65d66182f71767e3ad337289421a5c5f7b1",
+        "captured_text": "\nrunning 3 tests\ntest tests::core_abi_matches_obs_33 ... ok\ntest tests::missing_explicit_library_is_a_reported_error ... ok\ntest tests::installed_runtime_and_every_symbol ... ok\n\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 7 tests\ntest handshake_capabilities_notifications_and_ping ... ok\ntest rpc_errors_envelopes_and_invalid_parameters ... ok\ntest stdio_binary_emits_only_responses_and_handles_multiple_lines ... ok\ntest ten_tools_have_valid_complete_json_schemas ... ok\ntest full_jsonrpc_studio_to_logiccut_workflow ... ok\ntest process_runner_nonzero_exit_and_timeout_are_failures ... ok\ntest process_runner_uses_argv_and_captures_output_without_a_shell ... ok\n\ntest result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.71s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 9 tests\ntest all_six_track_masks_and_audio_validation ... ok\ntest transforms_cover_all_fields_and_reject_invalid_values ... ok\ntest filters_cover_every_mapping_and_settings ... ok\ntest scene_and_source_inventory_covers_every_kind ... ok\ntest obs_collection_uses_importable_source_and_scene_shapes ... ok\ntest stack_order_stays_consistent_between_backend_models_and_export ... ok\ntest recording_validation_and_path_boundaries ... ok\ntest sidecar_failure_can_be_retried_without_stopping_twice ... ok\ntest recording_sidecar_contains_complete_schema_valid_session ... ok\n\ntest result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n\nrunning 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\n\n"
+      },
+      "stderr": {
+        "path": "C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-v9rwxx2n\\workspace-tests.stderr.txt",
+        "sha256": "5ec57510623ee74c676fbc43cd388450e1809e33c87f40da4a86da53c8a2a523",
+        "captured_text": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.45s\n     Running unittests src\\lib.rs (C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-tvvyrnnc\\target\\debug\\deps\\libobs_sys-d0ccac72ef1d1c89.exe)\n     Running unittests src\\lib.rs (C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-tvvyrnnc\\target\\debug\\deps\\logiccut_mcp-05e58baa4d547ea2.exe)\n     Running unittests src\\main.rs (C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-tvvyrnnc\\target\\debug\\deps\\logiccut_mcp-ede74d6c92f1e225.exe)\n     Running tests\\rpc.rs (C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-tvvyrnnc\\target\\debug\\deps\\rpc-1e00a0af5a5af598.exe)\n     Running unittests src\\lib.rs (C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-tvvyrnnc\\target\\debug\\deps\\obs_bridge-8acf2fba5ce0f888.exe)\n     Running tests\\studio.rs (C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-tvvyrnnc\\target\\debug\\deps\\studio-f52752c96f478d06.exe)\n   Doc-tests libobs_sys\n   Doc-tests logiccut_mcp\n   Doc-tests obs_bridge\n"
+      }
+    },
+    {
+      "job": "7879d2c2-ed3c-42f5-9ec4-ef178d7ca296",
+      "argv": [
+        "C:\\Python312\\python.exe",
+        "scripts/verify_ui.py"
+      ],
+      "cwd": "C:\\Users\\bcw19\\Documents\\Codex\\logiccut-obs-studio\\ai-harness",
+      "started_utc": "2026-12-21T02:20:25.476994+00:00",
+      "status": "complete",
+      "exit_code": 0,
+      "stopped_utc": "2026-12-21T02:21:09.830140+00:00",
+      "duration_seconds": 44.359,
+      "stdout": {
+        "path": "C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-v9rwxx2n\\studio-ui.stdout.txt",
+        "sha256": "401b7f0db370ea1402da7d1647d095a7985c5fbd8757241132022e040711d5e0",
+        "captured_text": "UI artifacts: C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-zen-ui-jye9_gh1\r\n{\r\n  \"verified_utc\": \"2026-12-21T02:20:26.253749+00:00\",\r\n  \"html_errors\": [],\r\n  \"browser_errors\": [],\r\n  \"external_requests\": [],\r\n  \"checks\": [\r\n    \"AC1-3,7: HTML5 valid; 36 desktop demo/panel layouts fit; composer stays below canvas; correct rest/demo states\",\r\n    \"AC4: all five chips, freeform/unknown prompts, live running indicator, tool JSON/status/timing, conversation, rapid queue\",\r\n    \"AC5: Ctrl+K/Cmd+K, filtered actions, arrow wrap, Enter, empty results, Esc, focus trap/restoration\",\r\n    \"AC6: four scene switches, camera/browser/media/display/window sources, visibility, remove/add filters, six named live track toggles\",\r\n    \"Retained canvas: hit-tested drag-to-reframe, selection, transform tool call, keyboard nudge and deselect\",\r\n    \"AC6: all inspector tabs, seven effective color properties, WB/LUT, nonblank pixel scopes, dynamic pass/warn QC, keyboard tabs\",\r\n    \"AC6: eight timeline lanes, J/L overlaps, safe/wave/vector overlays, play/pause, recording timer/start/stop, marker selection, all close controls\",\r\n    \"Palette actions execute panel toggles, filters, LUTs, overlays, green screen, DroidCam, dispatch and start/stop\",\r\n    \"Local attach affordance stores reference metadata without upload\",\r\n    \"390px zen fits; reduced motion removes animations/transitions and retains tool execution\"\r\n  ],\r\n  \"screenshots\": [\r\n    \"studio-zen.png\",\r\n    \"studio-panels.png\",\r\n    \"studio-cmdk.png\",\r\n    \"studio-light.png\",\r\n    \"studio-color.png\",\r\n    \"studio-qc.png\",\r\n    \"studio-mobile.png\"\r\n  ],\r\n  \"artifacts\": \"C:\\\\Users\\\\bcw19\\\\AppData\\\\Local\\\\Temp\\\\logiccut-zen-ui-jye9_gh1\",\r\n  \"passed\": true,\r\n  \"layout_checks\": 37\r\n}\r\n"
+      },
+      "stderr": {
+        "path": "C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-phase1-verification-v9rwxx2n\\studio-ui.stderr.txt",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "captured_text": ""
+      }
+    }
+  ],
+  "ui": {
+    "verified_utc": "2026-12-21T02:20:26.253749+00:00",
+    "html_errors": [],
+    "browser_errors": [],
+    "external_requests": [],
+    "checks": [
+      "AC1-3,7: HTML5 valid; 36 desktop demo/panel layouts fit; composer stays below canvas; correct rest/demo states",
+      "AC4: all five chips, freeform/unknown prompts, live running indicator, tool JSON/status/timing, conversation, rapid queue",
+      "AC5: Ctrl+K/Cmd+K, filtered actions, arrow wrap, Enter, empty results, Esc, focus trap/restoration",
+      "AC6: four scene switches, camera/browser/media/display/window sources, visibility, remove/add filters, six named live track toggles",
+      "Retained canvas: hit-tested drag-to-reframe, selection, transform tool call, keyboard nudge and deselect",
+      "AC6: all inspector tabs, seven effective color properties, WB/LUT, nonblank pixel scopes, dynamic pass/warn QC, keyboard tabs",
+      "AC6: eight timeline lanes, J/L overlaps, safe/wave/vector overlays, play/pause, recording timer/start/stop, marker selection, all close controls",
+      "Palette actions execute panel toggles, filters, LUTs, overlays, green screen, DroidCam, dispatch and start/stop",
+      "Local attach affordance stores reference metadata without upload",
+      "390px zen fits; reduced motion removes animations/transitions and retains tool execution"
+    ],
+    "geometry": [
+      {
+        "state": "1440x900/zen",
+        "width": 1440,
+        "height": 900,
+        "scrollWidth": 1440,
+        "scrollHeight": 900,
+        "bodyWidth": 1440,
+        "bodyHeight": 900,
+        "composer": {
+          "x": 390,
+          "y": 829.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 878.75,
+          "right": 1050
+        },
+        "canvas": {
+          "x": 140,
+          "y": 84.75,
+          "width": 1160,
+          "height": 652.5,
+          "bottom": 737.25,
+          "right": 1300
+        },
+        "chips": {
+          "x": 435.765625,
+          "y": 797.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 820.75,
+          "right": 1004.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1440x900/panels",
+        "width": 1440,
+        "height": 900,
+        "scrollWidth": 1440,
+        "scrollHeight": 900,
+        "bodyWidth": 1440,
+        "bodyHeight": 900,
+        "composer": {
+          "x": 390,
+          "y": 829.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 878.75,
+          "right": 1050
+        },
+        "canvas": {
+          "x": 296,
+          "y": 71.953125,
+          "width": 785.921875,
+          "height": 442.078125,
+          "bottom": 514.03125,
+          "right": 1081.921875
+        },
+        "chips": {
+          "x": 435.765625,
+          "y": 797.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 820.75,
+          "right": 1004.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 546,
+          "width": 1440,
+          "height": 236,
+          "bottom": 782,
+          "right": 1440
+        }
+      },
+      {
+        "state": "1440x900/cmdk",
+        "width": 1440,
+        "height": 900,
+        "scrollWidth": 1440,
+        "scrollHeight": 900,
+        "bodyWidth": 1440,
+        "bodyHeight": 900,
+        "composer": {
+          "x": 390,
+          "y": 829.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 878.75,
+          "right": 1050
+        },
+        "canvas": {
+          "x": 140,
+          "y": 84.75,
+          "width": 1160,
+          "height": 652.5,
+          "bottom": 737.25,
+          "right": 1300
+        },
+        "chips": {
+          "x": 435.765625,
+          "y": 797.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 820.75,
+          "right": 1004.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1440x900/light",
+        "width": 1440,
+        "height": 900,
+        "scrollWidth": 1440,
+        "scrollHeight": 900,
+        "bodyWidth": 1440,
+        "bodyHeight": 900,
+        "composer": {
+          "x": 390,
+          "y": 829.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 878.75,
+          "right": 1050
+        },
+        "canvas": {
+          "x": 140,
+          "y": 84.75,
+          "width": 1160,
+          "height": 652.5,
+          "bottom": 737.25,
+          "right": 1300
+        },
+        "chips": {
+          "x": 435.765625,
+          "y": 797.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 820.75,
+          "right": 1004.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1440x900/panel-mask-0",
+        "width": 1440,
+        "height": 900,
+        "scrollWidth": 1440,
+        "scrollHeight": 900,
+        "bodyWidth": 1440,
+        "bodyHeight": 900,
+        "composer": {
+          "x": 390,
+          "y": 829.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 878.75,
+          "right": 1050
+        },
+        "canvas": {
+          "x": 140,
+          "y": 84.75,
+          "width": 1160,
+          "height": 652.5,
+          "bottom": 737.25,
+          "right": 1300
+        },
+        "chips": {
+          "x": 435.765625,
+          "y": 797.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 820.75,
+          "right": 1004.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1440x900/panel-mask-1",
+        "width": 1440,
+        "height": 900,
+        "scrollWidth": 1440,
+        "scrollHeight": 900,
+        "bodyWidth": 1440,
+        "bodyHeight": 900,
+        "composer": {
+          "x": 390,
+          "y": 829.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 878.75,
+          "right": 1050
+        },
+        "canvas": {
+          "x": 296,
+          "y": 98.140625,
+          "width": 1112.375,
+          "height": 625.71875,
+          "bottom": 723.859375,
+          "right": 1408.375
+        },
+        "chips": {
+          "x": 435.765625,
+          "y": 797.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 820.75,
+          "right": 1004.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1440x900/panel-mask-2",
+        "width": 1440,
+        "height": 900,
+        "scrollWidth": 1440,
+        "scrollHeight": 900,
+        "bodyWidth": 1440,
+        "bodyHeight": 900,
+        "composer": {
+          "x": 390,
+          "y": 829.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 878.75,
+          "right": 1050
+        },
+        "canvas": {
+          "x": 32,
+          "y": 118.4375,
+          "width": 1040.234375,
+          "height": 585.125,
+          "bottom": 703.5625,
+          "right": 1072.234375
+        },
+        "chips": {
+          "x": 435.765625,
+          "y": 797.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 820.75,
+          "right": 1004.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1440x900/panel-mask-3",
+        "width": 1440,
+        "height": 900,
+        "scrollWidth": 1440,
+        "scrollHeight": 900,
+        "bodyWidth": 1440,
+        "bodyHeight": 900,
+        "composer": {
+          "x": 390,
+          "y": 829.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 878.75,
+          "right": 1050
+        },
+        "canvas": {
+          "x": 296,
+          "y": 191.65625,
+          "width": 779.875,
+          "height": 438.671875,
+          "bottom": 630.328125,
+          "right": 1075.875
+        },
+        "chips": {
+          "x": 435.765625,
+          "y": 797.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 820.75,
+          "right": 1004.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1440x900/panel-mask-4",
+        "width": 1440,
+        "height": 900,
+        "scrollWidth": 1440,
+        "scrollHeight": 900,
+        "bodyWidth": 1440,
+        "bodyHeight": 900,
+        "composer": {
+          "x": 390,
+          "y": 829.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 878.75,
+          "right": 1050
+        },
+        "canvas": {
+          "x": 311.59375,
+          "y": 64,
+          "width": 816.796875,
+          "height": 459.4375,
+          "bottom": 523.4375,
+          "right": 1128.390625
+        },
+        "chips": {
+          "x": 435.765625,
+          "y": 797.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 820.75,
+          "right": 1004.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 546,
+          "width": 1440,
+          "height": 236,
+          "bottom": 782,
+          "right": 1440
+        }
+      },
+      {
+        "state": "1440x900/panel-mask-5",
+        "width": 1440,
+        "height": 900,
+        "scrollWidth": 1440,
+        "scrollHeight": 900,
+        "bodyWidth": 1440,
+        "bodyHeight": 900,
+        "composer": {
+          "x": 390,
+          "y": 829.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 878.75,
+          "right": 1050
+        },
+        "canvas": {
+          "x": 444.890625,
+          "y": 64,
+          "width": 814.21875,
+          "height": 458,
+          "bottom": 522,
+          "right": 1259.109375
+        },
+        "chips": {
+          "x": 435.765625,
+          "y": 797.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 820.75,
+          "right": 1004.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 546,
+          "width": 1440,
+          "height": 236,
+          "bottom": 782,
+          "right": 1440
+        }
+      },
+      {
+        "state": "1440x900/panel-mask-6",
+        "width": 1440,
+        "height": 900,
+        "scrollWidth": 1440,
+        "scrollHeight": 900,
+        "bodyWidth": 1440,
+        "bodyHeight": 900,
+        "composer": {
+          "x": 390,
+          "y": 829.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 878.75,
+          "right": 1050
+        },
+        "canvas": {
+          "x": 144.890625,
+          "y": 64,
+          "width": 814.21875,
+          "height": 458,
+          "bottom": 522,
+          "right": 959.109375
+        },
+        "chips": {
+          "x": 435.765625,
+          "y": 797.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 820.75,
+          "right": 1004.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 546,
+          "width": 1440,
+          "height": 236,
+          "bottom": 782,
+          "right": 1440
+        }
+      },
+      {
+        "state": "1440x900/panel-mask-7",
+        "width": 1440,
+        "height": 900,
+        "scrollWidth": 1440,
+        "scrollHeight": 900,
+        "bodyWidth": 1440,
+        "bodyHeight": 900,
+        "composer": {
+          "x": 390,
+          "y": 829.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 878.75,
+          "right": 1050
+        },
+        "canvas": {
+          "x": 296,
+          "y": 74.578125,
+          "width": 776.59375,
+          "height": 436.828125,
+          "bottom": 511.40625,
+          "right": 1072.59375
+        },
+        "chips": {
+          "x": 435.765625,
+          "y": 797.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 820.75,
+          "right": 1004.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 546,
+          "width": 1440,
+          "height": 236,
+          "bottom": 782,
+          "right": 1440
+        }
+      },
+      {
+        "state": "1280x800/zen",
+        "width": 1280,
+        "height": 800,
+        "scrollWidth": 1280,
+        "scrollHeight": 800,
+        "bodyWidth": 1280,
+        "bodyHeight": 800,
+        "composer": {
+          "x": 310,
+          "y": 729.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 778.75,
+          "right": 970
+        },
+        "canvas": {
+          "x": 112,
+          "y": 64,
+          "width": 1056,
+          "height": 594,
+          "bottom": 658,
+          "right": 1168
+        },
+        "chips": {
+          "x": 355.765625,
+          "y": 697.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 720.75,
+          "right": 924.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1280x800/panels",
+        "width": 1280,
+        "height": 800,
+        "scrollWidth": 1280,
+        "scrollHeight": 800,
+        "bodyWidth": 1280,
+        "bodyHeight": 800,
+        "composer": {
+          "x": 310,
+          "y": 729.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 778.75,
+          "right": 970
+        },
+        "canvas": {
+          "x": 296,
+          "y": 69.03125,
+          "width": 618.53125,
+          "height": 347.921875,
+          "bottom": 416.953125,
+          "right": 914.53125
+        },
+        "chips": {
+          "x": 355.765625,
+          "y": 697.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 720.75,
+          "right": 924.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 446,
+          "width": 1280,
+          "height": 236,
+          "bottom": 682,
+          "right": 1280
+        }
+      },
+      {
+        "state": "1280x800/cmdk",
+        "width": 1280,
+        "height": 800,
+        "scrollWidth": 1280,
+        "scrollHeight": 800,
+        "bodyWidth": 1280,
+        "bodyHeight": 800,
+        "composer": {
+          "x": 310,
+          "y": 729.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 778.75,
+          "right": 970
+        },
+        "canvas": {
+          "x": 112,
+          "y": 64,
+          "width": 1056,
+          "height": 594,
+          "bottom": 658,
+          "right": 1168
+        },
+        "chips": {
+          "x": 355.765625,
+          "y": 697.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 720.75,
+          "right": 924.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1280x800/light",
+        "width": 1280,
+        "height": 800,
+        "scrollWidth": 1280,
+        "scrollHeight": 800,
+        "bodyWidth": 1280,
+        "bodyHeight": 800,
+        "composer": {
+          "x": 310,
+          "y": 729.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 778.75,
+          "right": 970
+        },
+        "canvas": {
+          "x": 112,
+          "y": 64,
+          "width": 1056,
+          "height": 594,
+          "bottom": 658,
+          "right": 1168
+        },
+        "chips": {
+          "x": 355.765625,
+          "y": 697.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 720.75,
+          "right": 924.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1280x800/panel-mask-0",
+        "width": 1280,
+        "height": 800,
+        "scrollWidth": 1280,
+        "scrollHeight": 800,
+        "bodyWidth": 1280,
+        "bodyHeight": 800,
+        "composer": {
+          "x": 310,
+          "y": 729.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 778.75,
+          "right": 970
+        },
+        "canvas": {
+          "x": 112,
+          "y": 64,
+          "width": 1056,
+          "height": 594,
+          "bottom": 658,
+          "right": 1168
+        },
+        "chips": {
+          "x": 355.765625,
+          "y": 697.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 720.75,
+          "right": 924.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1280x800/panel-mask-1",
+        "width": 1280,
+        "height": 800,
+        "scrollWidth": 1280,
+        "scrollHeight": 800,
+        "bodyWidth": 1280,
+        "bodyHeight": 800,
+        "composer": {
+          "x": 310,
+          "y": 729.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 778.75,
+          "right": 970
+        },
+        "canvas": {
+          "x": 296,
+          "y": 93.03125,
+          "width": 952.75,
+          "height": 535.921875,
+          "bottom": 628.953125,
+          "right": 1248.75
+        },
+        "chips": {
+          "x": 355.765625,
+          "y": 697.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 720.75,
+          "right": 924.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1280x800/panel-mask-2",
+        "width": 1280,
+        "height": 800,
+        "scrollWidth": 1280,
+        "scrollHeight": 800,
+        "bodyWidth": 1280,
+        "bodyHeight": 800,
+        "composer": {
+          "x": 310,
+          "y": 729.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 778.75,
+          "right": 970
+        },
+        "canvas": {
+          "x": 32,
+          "y": 113.421875,
+          "width": 880.25,
+          "height": 495.140625,
+          "bottom": 608.5625,
+          "right": 912.25
+        },
+        "chips": {
+          "x": 355.765625,
+          "y": 697.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 720.75,
+          "right": 924.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1280x800/panel-mask-3",
+        "width": 1280,
+        "height": 800,
+        "scrollWidth": 1280,
+        "scrollHeight": 800,
+        "bodyWidth": 1280,
+        "bodyHeight": 800,
+        "composer": {
+          "x": 310,
+          "y": 729.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 778.75,
+          "right": 970
+        },
+        "canvas": {
+          "x": 296,
+          "y": 186.96875,
+          "width": 618.765625,
+          "height": 348.046875,
+          "bottom": 535.015625,
+          "right": 914.765625
+        },
+        "chips": {
+          "x": 355.765625,
+          "y": 697.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 720.75,
+          "right": 924.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1280x800/panel-mask-4",
+        "width": 1280,
+        "height": 800,
+        "scrollWidth": 1280,
+        "scrollHeight": 800,
+        "bodyWidth": 1280,
+        "bodyHeight": 800,
+        "composer": {
+          "x": 310,
+          "y": 729.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 778.75,
+          "right": 970
+        },
+        "canvas": {
+          "x": 321.109375,
+          "y": 64,
+          "width": 637.78125,
+          "height": 358.75,
+          "bottom": 422.75,
+          "right": 958.890625
+        },
+        "chips": {
+          "x": 355.765625,
+          "y": 697.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 720.75,
+          "right": 924.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 446,
+          "width": 1280,
+          "height": 236,
+          "bottom": 682,
+          "right": 1280
+        }
+      },
+      {
+        "state": "1280x800/panel-mask-5",
+        "width": 1280,
+        "height": 800,
+        "scrollWidth": 1280,
+        "scrollHeight": 800,
+        "bodyWidth": 1280,
+        "bodyHeight": 800,
+        "composer": {
+          "x": 310,
+          "y": 729.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 778.75,
+          "right": 970
+        },
+        "canvas": {
+          "x": 453.78125,
+          "y": 64,
+          "width": 636.4375,
+          "height": 358,
+          "bottom": 422,
+          "right": 1090.21875
+        },
+        "chips": {
+          "x": 355.765625,
+          "y": 697.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 720.75,
+          "right": 924.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 446,
+          "width": 1280,
+          "height": 236,
+          "bottom": 682,
+          "right": 1280
+        }
+      },
+      {
+        "state": "1280x800/panel-mask-6",
+        "width": 1280,
+        "height": 800,
+        "scrollWidth": 1280,
+        "scrollHeight": 800,
+        "bodyWidth": 1280,
+        "bodyHeight": 800,
+        "composer": {
+          "x": 310,
+          "y": 729.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 778.75,
+          "right": 970
+        },
+        "canvas": {
+          "x": 153.78125,
+          "y": 64,
+          "width": 636.4375,
+          "height": 358,
+          "bottom": 422,
+          "right": 790.21875
+        },
+        "chips": {
+          "x": 355.765625,
+          "y": 697.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 720.75,
+          "right": 924.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 446,
+          "width": 1280,
+          "height": 236,
+          "bottom": 682,
+          "right": 1280
+        }
+      },
+      {
+        "state": "1280x800/panel-mask-7",
+        "width": 1280,
+        "height": 800,
+        "scrollWidth": 1280,
+        "scrollHeight": 800,
+        "bodyWidth": 1280,
+        "bodyHeight": 800,
+        "composer": {
+          "x": 310,
+          "y": 729.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 778.75,
+          "right": 970
+        },
+        "canvas": {
+          "x": 296,
+          "y": 69.640625,
+          "width": 616.359375,
+          "height": 346.703125,
+          "bottom": 416.34375,
+          "right": 912.359375
+        },
+        "chips": {
+          "x": 355.765625,
+          "y": 697.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 720.75,
+          "right": 924.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 446,
+          "width": 1280,
+          "height": 236,
+          "bottom": 682,
+          "right": 1280
+        }
+      },
+      {
+        "state": "1920x1080/zen",
+        "width": 1920,
+        "height": 1080,
+        "scrollWidth": 1920,
+        "scrollHeight": 1080,
+        "bodyWidth": 1920,
+        "bodyHeight": 1080,
+        "composer": {
+          "x": 630,
+          "y": 1009.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 1058.75,
+          "right": 1290
+        },
+        "canvas": {
+          "x": 380,
+          "y": 174.75,
+          "width": 1160,
+          "height": 652.5,
+          "bottom": 827.25,
+          "right": 1540
+        },
+        "chips": {
+          "x": 675.765625,
+          "y": 977.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 1000.75,
+          "right": 1244.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1920x1080/panels",
+        "width": 1920,
+        "height": 1080,
+        "scrollWidth": 1920,
+        "scrollHeight": 1080,
+        "bodyWidth": 1920,
+        "bodyHeight": 1080,
+        "composer": {
+          "x": 630,
+          "y": 1009.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 1058.75,
+          "right": 1290
+        },
+        "canvas": {
+          "x": 356.25,
+          "y": 64,
+          "width": 1135.484375,
+          "height": 638.703125,
+          "bottom": 702.703125,
+          "right": 1491.734375
+        },
+        "chips": {
+          "x": 675.765625,
+          "y": 977.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 1000.75,
+          "right": 1244.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 726,
+          "width": 1920,
+          "height": 236,
+          "bottom": 962,
+          "right": 1920
+        }
+      },
+      {
+        "state": "1920x1080/cmdk",
+        "width": 1920,
+        "height": 1080,
+        "scrollWidth": 1920,
+        "scrollHeight": 1080,
+        "bodyWidth": 1920,
+        "bodyHeight": 1080,
+        "composer": {
+          "x": 630,
+          "y": 1009.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 1058.75,
+          "right": 1290
+        },
+        "canvas": {
+          "x": 380,
+          "y": 174.75,
+          "width": 1160,
+          "height": 652.5,
+          "bottom": 827.25,
+          "right": 1540
+        },
+        "chips": {
+          "x": 675.765625,
+          "y": 977.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 1000.75,
+          "right": 1244.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1920x1080/light",
+        "width": 1920,
+        "height": 1080,
+        "scrollWidth": 1920,
+        "scrollHeight": 1080,
+        "bodyWidth": 1920,
+        "bodyHeight": 1080,
+        "composer": {
+          "x": 630,
+          "y": 1009.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 1058.75,
+          "right": 1290
+        },
+        "canvas": {
+          "x": 380,
+          "y": 174.75,
+          "width": 1160,
+          "height": 652.5,
+          "bottom": 827.25,
+          "right": 1540
+        },
+        "chips": {
+          "x": 675.765625,
+          "y": 977.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 1000.75,
+          "right": 1244.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1920x1080/panel-mask-0",
+        "width": 1920,
+        "height": 1080,
+        "scrollWidth": 1920,
+        "scrollHeight": 1080,
+        "bodyWidth": 1920,
+        "bodyHeight": 1080,
+        "composer": {
+          "x": 630,
+          "y": 1009.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 1058.75,
+          "right": 1290
+        },
+        "canvas": {
+          "x": 380,
+          "y": 174.75,
+          "width": 1160,
+          "height": 652.5,
+          "bottom": 827.25,
+          "right": 1540
+        },
+        "chips": {
+          "x": 675.765625,
+          "y": 977.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 1000.75,
+          "right": 1244.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1920x1080/panel-mask-1",
+        "width": 1920,
+        "height": 1080,
+        "scrollWidth": 1920,
+        "scrollHeight": 1080,
+        "bodyWidth": 1920,
+        "bodyHeight": 1080,
+        "composer": {
+          "x": 630,
+          "y": 1009.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 1058.75,
+          "right": 1290
+        },
+        "canvas": {
+          "x": 512,
+          "y": 174.75,
+          "width": 1160,
+          "height": 652.5,
+          "bottom": 827.25,
+          "right": 1672
+        },
+        "chips": {
+          "x": 675.765625,
+          "y": 977.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 1000.75,
+          "right": 1244.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1920x1080/panel-mask-2",
+        "width": 1920,
+        "height": 1080,
+        "scrollWidth": 1920,
+        "scrollHeight": 1080,
+        "bodyWidth": 1920,
+        "bodyHeight": 1080,
+        "composer": {
+          "x": 630,
+          "y": 1009.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 1058.75,
+          "right": 1290
+        },
+        "canvas": {
+          "x": 212,
+          "y": 174.75,
+          "width": 1160,
+          "height": 652.5,
+          "bottom": 827.25,
+          "right": 1372
+        },
+        "chips": {
+          "x": 675.765625,
+          "y": 977.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 1000.75,
+          "right": 1244.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1920x1080/panel-mask-3",
+        "width": 1920,
+        "height": 1080,
+        "scrollWidth": 1920,
+        "scrollHeight": 1080,
+        "bodyWidth": 1920,
+        "bodyHeight": 1080,
+        "composer": {
+          "x": 630,
+          "y": 1009.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 1058.75,
+          "right": 1290
+        },
+        "canvas": {
+          "x": 344,
+          "y": 174.75,
+          "width": 1160,
+          "height": 652.5,
+          "bottom": 827.25,
+          "right": 1504
+        },
+        "chips": {
+          "x": 675.765625,
+          "y": 977.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 1000.75,
+          "right": 1244.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      },
+      {
+        "state": "1920x1080/panel-mask-4",
+        "width": 1920,
+        "height": 1080,
+        "scrollWidth": 1920,
+        "scrollHeight": 1080,
+        "bodyWidth": 1920,
+        "bodyHeight": 1080,
+        "composer": {
+          "x": 630,
+          "y": 1009.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 1058.75,
+          "right": 1290
+        },
+        "canvas": {
+          "x": 392.109375,
+          "y": 64,
+          "width": 1135.78125,
+          "height": 638.875,
+          "bottom": 702.875,
+          "right": 1527.890625
+        },
+        "chips": {
+          "x": 675.765625,
+          "y": 977.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 1000.75,
+          "right": 1244.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 726,
+          "width": 1920,
+          "height": 236,
+          "bottom": 962,
+          "right": 1920
+        }
+      },
+      {
+        "state": "1920x1080/panel-mask-5",
+        "width": 1920,
+        "height": 1080,
+        "scrollWidth": 1920,
+        "scrollHeight": 1080,
+        "bodyWidth": 1920,
+        "bodyHeight": 1080,
+        "composer": {
+          "x": 630,
+          "y": 1009.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 1058.75,
+          "right": 1290
+        },
+        "canvas": {
+          "x": 524.890625,
+          "y": 64,
+          "width": 1134.21875,
+          "height": 638,
+          "bottom": 702,
+          "right": 1659.109375
+        },
+        "chips": {
+          "x": 675.765625,
+          "y": 977.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 1000.75,
+          "right": 1244.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 726,
+          "width": 1920,
+          "height": 236,
+          "bottom": 962,
+          "right": 1920
+        }
+      },
+      {
+        "state": "1920x1080/panel-mask-6",
+        "width": 1920,
+        "height": 1080,
+        "scrollWidth": 1920,
+        "scrollHeight": 1080,
+        "bodyWidth": 1920,
+        "bodyHeight": 1080,
+        "composer": {
+          "x": 630,
+          "y": 1009.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 1058.75,
+          "right": 1290
+        },
+        "canvas": {
+          "x": 224.890625,
+          "y": 64,
+          "width": 1134.21875,
+          "height": 638,
+          "bottom": 702,
+          "right": 1359.109375
+        },
+        "chips": {
+          "x": 675.765625,
+          "y": 977.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 1000.75,
+          "right": 1244.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 726,
+          "width": 1920,
+          "height": 236,
+          "bottom": 962,
+          "right": 1920
+        }
+      },
+      {
+        "state": "1920x1080/panel-mask-7",
+        "width": 1920,
+        "height": 1080,
+        "scrollWidth": 1920,
+        "scrollHeight": 1080,
+        "bodyWidth": 1920,
+        "bodyHeight": 1080,
+        "composer": {
+          "x": 630,
+          "y": 1009.75,
+          "width": 660,
+          "height": 49,
+          "bottom": 1058.75,
+          "right": 1290
+        },
+        "canvas": {
+          "x": 356.890625,
+          "y": 64,
+          "width": 1134.21875,
+          "height": 638,
+          "bottom": 702,
+          "right": 1491.109375
+        },
+        "chips": {
+          "x": 675.765625,
+          "y": 977.25,
+          "width": 568.46875,
+          "height": 23.5,
+          "bottom": 1000.75,
+          "right": 1244.234375
+        },
+        "timeline": {
+          "x": 0,
+          "y": 726,
+          "width": 1920,
+          "height": 236,
+          "bottom": 962,
+          "right": 1920
+        }
+      },
+      {
+        "state": "390x844/zen",
+        "width": 390,
+        "height": 844,
+        "scrollWidth": 390,
+        "scrollHeight": 844,
+        "bodyWidth": 390,
+        "bodyHeight": 844,
+        "composer": {
+          "x": 20,
+          "y": 774,
+          "width": 350,
+          "height": 49,
+          "bottom": 823,
+          "right": 370
+        },
+        "canvas": {
+          "x": 16,
+          "y": 272.3125,
+          "width": 358,
+          "height": 201.375,
+          "bottom": 473.6875,
+          "right": 374
+        },
+        "chips": {
+          "x": 20,
+          "y": 721,
+          "width": 350,
+          "height": 44,
+          "bottom": 765,
+          "right": 370
+        },
+        "timeline": {
+          "x": 0,
+          "y": 0,
+          "width": 0,
+          "height": 0,
+          "bottom": 0,
+          "right": 0
+        }
+      }
+    ],
+    "screenshots": [
+      "studio-zen.png",
+      "studio-panels.png",
+      "studio-cmdk.png",
+      "studio-light.png",
+      "studio-color.png",
+      "studio-qc.png",
+      "studio-mobile.png"
+    ],
+    "artifacts": "C:\\Users\\bcw19\\AppData\\Local\\Temp\\logiccut-zen-ui-jye9_gh1",
+    "passed": true
+  },
+  "source_hashes": {
+    "studio-ui/prototype.html": "24938dbce181e874065a6943fea1bc5b2df53b50260c838816c4e3b04e7c1d0e",
+    "studio-ui/prototype-v1-backup.html": "d3e2bf88b57c50d536dbc966f6b1a3ef6a2e8961835dd37c4df0eac236fe7d47",
+    "scripts/verify_ui.py": "af93b0321101045544cf88e2a631f0063acd86712cc6033647bbb8888b1a7e03"
+  },
+  "screenshots_reviewed": [
+    {
+      "name": "studio-cmdk.png",
+      "sha256": "e924ff54d90b08b8eb3f5dd29e0f9cce3827f1a5511a6fa466e3966fcd8e31a6",
+      "dimensions": [
+        1440,
+        900
+      ],
+      "visually_inspected": true
+    },
+    {
+      "name": "studio-color.png",
+      "sha256": "0e550a69d1d73779d6f790ebdb3e639864c6a227eff47905934a917f7cafcb6c",
+      "dimensions": [
+        1440,
+        900
+      ],
+      "visually_inspected": true
+    },
+    {
+      "name": "studio-light.png",
+      "sha256": "a09fea5a9cd1092c16e67613abf6c4e03c9fc27e2ca3c5fc4b22e7f9f5564031",
+      "dimensions": [
+        1440,
+        900
+      ],
+      "visually_inspected": true
+    },
+    {
+      "name": "studio-mobile.png",
+      "sha256": "4cd40d2f5fe447467a023f2c005047ac1052d1a818d955b56bbfdacc6ae9f036",
+      "dimensions": [
+        390,
+        844
+      ],
+      "visually_inspected": true
+    },
+    {
+      "name": "studio-panels.png",
+      "sha256": "9b19ed06f753c633c21afe6add71663ea17ac1835b9ceea9961807281e70827b",
+      "dimensions": [
+        1440,
+        900
+      ],
+      "visually_inspected": true
+    },
+    {
+      "name": "studio-qc.png",
+      "sha256": "1be2ddff2ef8339bae0babb7d3c0a0d6cddede6bcbf4eac369375f40ce7b40ad",
+      "dimensions": [
+        1440,
+        900
+      ],
+      "visually_inspected": true
+    },
+    {
+      "name": "studio-zen.png",
+      "sha256": "12691b78716291f9d6cef01c5dd636548bafeb1460e4c2a8ee1e1e72bf3a9c19",
+      "dimensions": [
+        1440,
+        900
+      ],
+      "visually_inspected": true
+    }
+  ],
+  "temporary_files_removed_after_review": false,
+  "rust_crates_modified": false,
+  "branch": "feat/ai-harness-33.0.3",
+  "cleanup_status": "Execution policy rejected removal of the seven task-owned temp directories: blocked by policy. No deletion was executed or retried.",
+  "c_free_gib_after_verification": 46.01
+}
