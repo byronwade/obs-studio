@@ -236,8 +236,7 @@ fn source_settings_item_filter_audio_and_group_roundtrip() {
     assert!(!item.transform.visible);
     for kind in FILTERS {
         c.manage_filter(
-            "Main",
-            "Camera",
+            ("Main", "Camera"),
             FilterAction::Add,
             kind,
             Some(kind.to_string()),
@@ -247,8 +246,7 @@ fn source_settings_item_filter_audio_and_group_roundtrip() {
         .unwrap();
     }
     c.manage_filter(
-        "Main",
-        "Camera",
+        ("Main", "Camera"),
         FilterAction::Toggle,
         FILTERS[0],
         None,
@@ -257,8 +255,7 @@ fn source_settings_item_filter_audio_and_group_roundtrip() {
     )
     .unwrap();
     c.manage_filter(
-        "Main",
-        "Camera",
+        ("Main", "Camera"),
         FilterAction::Update,
         FILTERS[1],
         None,
@@ -267,8 +264,7 @@ fn source_settings_item_filter_audio_and_group_roundtrip() {
     )
     .unwrap();
     c.manage_filter(
-        "Main",
-        "Camera",
+        ("Main", "Camera"),
         FilterAction::Remove,
         FILTERS[2],
         None,

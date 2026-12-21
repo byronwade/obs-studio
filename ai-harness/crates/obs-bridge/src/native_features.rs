@@ -1092,11 +1092,13 @@ impl LibObsBackend {
                         .as_str()
                         .map(str::to_owned)
                         .unwrap_or_else(|| format!("import-source-{name}"));
-                    if !self.sources.contains_key(&id) {
+                    if let std::collections::btree_map::Entry::Vacant(entry) =
+                        self.sources.entry(id)
+                    {
                         let name = c(name)?;
                         let source = unsafe { get(name.as_ptr()) };
                         if !source.is_null() {
-                            self.sources.insert(id, source);
+                            entry.insert(source);
                         }
                     }
                 }

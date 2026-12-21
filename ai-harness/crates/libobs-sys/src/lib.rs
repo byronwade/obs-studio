@@ -3,10 +3,12 @@
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 pub mod loader;
 mod video;
+#[cfg(windows)]
+mod windows_jpeg;
 pub use loader::*;
 pub use video::{
-    encode_preview_jpeg, encode_preview_jpeg_into, video_frame_non_black, video_frame_to_rgb,
-    video_frame_to_rgb_into,
+    encode_preview_bgr_jpeg_into, encode_preview_jpeg, encode_preview_jpeg_into,
+    video_frame_non_black, video_frame_to_bgr_into, video_frame_to_rgb, video_frame_to_rgb_into,
 };
 
 #[cfg(test)]

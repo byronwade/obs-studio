@@ -861,12 +861,8 @@ impl StudioState {
         self.execute(move |i| i.prompt(prompt))
     }
 }
-mod feature_commands;
-pub use feature_commands::*;
-mod commands;
 mod feature_prompts;
 mod prompts;
-pub use commands::*;
 
 mod headless;
 pub use headless::*;

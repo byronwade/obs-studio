@@ -1,6 +1,6 @@
-# LogicCut + OBS studio harness (phase 1)
+# LogicCut Studio
 
-A Rust 2021 workspace for the OBS **33.0.3** API, a studio controller, ten MCP tools, and a standalone interactive design prototype. All changes are confined to this directory; upstream OBS remains unchanged.
+A native six-room production studio on the OBS **33.0.3** API, with Rust control, MCP tools, local OAuth AI, and LogicCut processing. All changes are confined to this directory; upstream OBS remains unchanged.
 
 ## Verify
 
@@ -15,7 +15,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 python scripts/verify_ui.py
 ```
 
-`scripts/verify_phase1.py` runs the checks serially, directs Cargo build/test artifacts into the C: system temporary directory, and writes command receipts, exit codes, output hashes, and a boundary audit there. Browser checks use the already installed Python `html5lib`, `playwright`, and Microsoft Edge. The prototype itself needs **no packages, build step, server, or network access**: open [studio-ui/prototype.html](studio-ui/prototype.html).
+Build with `cargo build --release --bin logiccut-studio`, then run `target/release/logiccut-studio.exe`. The offline UI bundles Inter, Geist Mono, and inline SVG icons. Accurate 17-point LUT presets are generated locally and cached under `target/looks/`. It requires the native IPC gateway or the capability-protected local server, rather than a standalone file URL.
+
+`python scripts/verify_ui.py` checks the Rust gateway in explicit mock-capture mode, including 120 cameras and 120 microphones, six rooms, two themes, and four viewport sizes. `python scripts/verify_native.py` checks the release with C922, Shure, Display Capture, independent Preview/Program, real recording, and two loopback-only RTMP destinations. It leaves a screenshot handoff open until `target/phase7-native-close` is created; set `LOGICCUT_NATIVE_AUTOCLOSE=1` for unattended checks. `verify_bridges.py` verifies local OAuth plus a real model turn; `verify_media.py` verifies the active-speaker bridge with generated media. These scripts preserve operator settings and stored destinations. Results and limits are in [PHASE7.md](PHASE7.md).
 
 Tests load `obs.dll` and query its version **without calling startup**. Device capture, module initialization, GPU creation, and real recording are opt-in runtime operations and are not exercised by the test suite. Tests use unique C: system-temp directories for media-path fixtures, sidecars, scripts, captured output, screenshots, and reports. Mock recordings write a genuine sidecar with `backend: "mock"`, and do not fabricate media files.
 

@@ -15,7 +15,8 @@ pub struct Channel {
 }
 #[derive(Default)]
 pub struct ChannelStore {
-    pub channels: Vec<Channel>,
+    channels: Vec<Channel>,
+    search: Vec<String>,
     revision: u64,
 }
 impl ChannelStore {
@@ -44,6 +45,11 @@ impl ChannelStore {
                 })
             })
             .collect();
+        self.search = self
+            .channels
+            .iter()
+            .map(|c| format!("{} {}", c.name, c.group).to_lowercase())
+            .collect();
     }
     pub fn window(
         &self,
@@ -54,20 +60,21 @@ impl ChannelStore {
         since: u64,
     ) -> Value {
         let query = query.to_lowercase();
-        let filtered = || {
-            self.channels.iter().filter(|c| {
-                (kind.is_empty() || c.kind == kind)
-                    && format!("{} {}", c.name, c.group)
-                        .to_lowercase()
-                        .contains(&query)
-            })
-        };
-        let rows: Vec<_> = filtered()
-            .filter(|c| c.revision > since)
-            .skip(offset)
-            .take(limit.min(100))
-            .collect();
-        json!({"rows":rows,"total":filtered().count(),"revision":self.revision,"synthetic":true})
+        let mut rows = Vec::with_capacity(limit.min(100));
+        let mut total = 0;
+        let mut changed = 0;
+        for (c, search) in self.channels.iter().zip(&self.search) {
+            if (kind.is_empty() || c.kind == kind) && search.contains(&query) {
+                total += 1;
+                if c.revision > since {
+                    if changed >= offset && rows.len() < limit.min(100) {
+                        rows.push(c);
+                    }
+                    changed += 1;
+                }
+            }
+        }
+        json!({"rows":rows,"total":total,"revision":self.revision,"synthetic":true})
     }
     pub fn bulk(&mut self, ids: &[String], patch: &Value) -> Result<Value, String> {
         let tracks: Option<Vec<u8>> = patch

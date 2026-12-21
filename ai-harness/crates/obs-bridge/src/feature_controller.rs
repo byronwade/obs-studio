@@ -994,7 +994,7 @@ impl<B: StudioBackend> ObsController<B> {
             s.settings = settings.clone();
         }
         self.patch_raw_source(&item.source.name, json!({"settings":settings}));
-        Ok(self.find_source(&item.source.id)?)
+        self.find_source(&item.source.id)
     }
     pub fn set_scene_item_state(
         &mut self,
@@ -1185,14 +1185,14 @@ impl<B: StudioBackend> ObsController<B> {
     }
     pub fn manage_filter(
         &mut self,
-        scene: &str,
-        source: &str,
+        target: (&str, &str),
         action: FilterAction,
         name: &str,
         kind: Option<String>,
         enabled: Option<bool>,
         settings: Option<Value>,
     ) -> Result<Value> {
+        let (scene, source) = target;
         validate_name(name)?;
         let item = self.find_item(scene, source)?;
         let existing = item.source.filters.iter().find(|f| f.name == name).cloned();
@@ -1535,7 +1535,7 @@ impl<B: StudioBackend> ObsController<B> {
                 kind,
                 enabled,
                 settings,
-            } => self.manage_filter(&scene, &source, action, &name, kind, enabled, settings),
+            } => self.manage_filter((&scene, &source), action, &name, kind, enabled, settings),
             SetAudioMixer { source, patch } => self.set_audio_mixer(&source, patch),
             ListHotkeys {} => Ok(self.list_hotkeys()),
             SetHotkey { action, keys } => self.set_hotkey(&action, keys),

@@ -14,12 +14,41 @@ pub fn encode_preview_jpeg_into(
     height: u16,
     out: &mut Vec<u8>,
 ) -> Result<(), String> {
-    out.clear();
-    let mut encoder = jpeg_encoder::Encoder::new(out, 80);
-    encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
-    encoder
-        .encode(rgb, width, height, jpeg_encoder::ColorType::Rgb)
-        .map_err(|e| e.to_string())
+    #[cfg(windows)]
+    {
+        crate::windows_jpeg::encode(rgb, width, height, false, out)
+    }
+    #[cfg(not(windows))]
+    {
+        out.clear();
+        let mut encoder = jpeg_encoder::Encoder::new(out, 80);
+        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+        encoder
+            .encode(rgb, width, height, jpeg_encoder::ColorType::Rgb)
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// Direct BGR input keeps the live Windows pipeline free of a second color swizzle.
+pub fn encode_preview_bgr_jpeg_into(
+    bgr: &[u8],
+    width: u16,
+    height: u16,
+    out: &mut Vec<u8>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        crate::windows_jpeg::encode(bgr, width, height, true, out)
+    }
+    #[cfg(not(windows))]
+    {
+        out.clear();
+        let mut encoder = jpeg_encoder::Encoder::new(out, 80);
+        encoder.set_sampling_factor(jpeg_encoder::SamplingFactor::F_2_2);
+        encoder
+            .encode(bgr, width, height, jpeg_encoder::ColorType::Bgr)
+            .map_err(|e| e.to_string())
+    }
 }
 
 fn valid(f: &video_data, format: video_format, w: usize, h: usize) -> bool {
@@ -29,11 +58,11 @@ fn valid(f: &video_data, format: video_format, w: usize, h: usize) -> bool {
     let stride = f.linesize[0] as usize;
     match format {
         VIDEO_FORMAT_BGRA | VIDEO_FORMAT_RGBA => stride >= w * 4,
-        VIDEO_FORMAT_YUY2 | VIDEO_FORMAT_UYVY => w % 2 == 0 && stride >= w * 2,
+        VIDEO_FORMAT_YUY2 | VIDEO_FORMAT_UYVY => w.is_multiple_of(2) && stride >= w * 2,
         VIDEO_FORMAT_NV12 | VIDEO_FORMAT_I420 => {
             let nv = format == VIDEO_FORMAT_NV12;
-            w % 2 == 0
-                && h % 2 == 0
+            w.is_multiple_of(2)
+                && h.is_multiple_of(2)
                 && stride >= w
                 && !f.data[1].is_null()
                 && f.linesize[1] as usize >= if nv { w } else { w / 2 }
@@ -88,11 +117,15 @@ unsafe fn pixel(f: &video_data, format: video_format, x: usize, y: usize) -> [u8
 // avoids resampling, per-pixel branches and integer divides on the video thread.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "ssse3,sse4.1")]
-unsafe fn nv12_half(f: &video_data, dw: usize, dh: usize, out: &mut [u8]) {
+unsafe fn nv12_half<const BGR: bool>(f: &video_data, dw: usize, dh: usize, out: &mut [u8]) {
     use std::arch::x86_64::*;
     let even = _mm_setr_epi8(0, 2, 4, 6, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
     let odd = _mm_setr_epi8(1, 3, 5, 7, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1);
-    let rgb_order = _mm_setr_epi8(0, 4, 8, 1, 5, 9, 2, 6, 10, 3, 7, 11, -1, -1, -1, -1);
+    let rgb_order = if BGR {
+        _mm_setr_epi8(8, 4, 0, 9, 5, 1, 10, 6, 2, 11, 7, 3, -1, -1, -1, -1)
+    } else {
+        _mm_setr_epi8(0, 4, 8, 1, 5, 9, 2, 6, 10, 3, 7, 11, -1, -1, -1, -1)
+    };
     let zero = _mm_setzero_si128();
     let chroma = _mm_set1_epi32(128);
     for y in 0..dh {
@@ -134,7 +167,11 @@ unsafe fn nv12_half(f: &video_data, dw: usize, dh: usize, out: &mut [u8]) {
         }
         while x < dw {
             let i = (y * dw + x) * 3;
-            out[i..i + 3].copy_from_slice(&pixel(f, VIDEO_FORMAT_NV12, x * 2, y * 2));
+            let mut value = pixel(f, VIDEO_FORMAT_NV12, x * 2, y * 2);
+            if BGR {
+                value.swap(0, 2);
+            }
+            out[i..i + 3].copy_from_slice(&value);
             x += 1;
         }
     }
@@ -144,13 +181,15 @@ unsafe fn nv12_half(f: &video_data, dw: usize, dh: usize, out: &mut [u8]) {
 // for older CPUs. Store exactly 24 bytes, including on the last output row.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,ssse3,sse4.1")]
-unsafe fn nv12_half_avx2(f: &video_data, dw: usize, dh: usize, out: &mut [u8]) {
+unsafe fn nv12_half_avx2<const BGR: bool>(f: &video_data, dw: usize, dh: usize, out: &mut [u8]) {
     use std::arch::x86_64::*;
     let even = _mm_setr_epi8(0, 2, 4, 6, 8, 10, 12, 14, -1, -1, -1, -1, -1, -1, -1, -1);
     let odd = _mm_setr_epi8(1, 3, 5, 7, 9, 11, 13, 15, -1, -1, -1, -1, -1, -1, -1, -1);
-    let order = _mm256_broadcastsi128_si256(_mm_setr_epi8(
-        0, 4, 8, 1, 5, 9, 2, 6, 10, 3, 7, 11, -1, -1, -1, -1,
-    ));
+    let order = _mm256_broadcastsi128_si256(if BGR {
+        _mm_setr_epi8(8, 4, 0, 9, 5, 1, 10, 6, 2, 11, 7, 3, -1, -1, -1, -1)
+    } else {
+        _mm_setr_epi8(0, 4, 8, 1, 5, 9, 2, 6, 10, 3, 7, 11, -1, -1, -1, -1)
+    });
     let zero = _mm256_setzero_si256();
     let chroma = _mm256_set1_epi32(128);
     for y in 0..dh {
@@ -200,7 +239,11 @@ unsafe fn nv12_half_avx2(f: &video_data, dw: usize, dh: usize, out: &mut [u8]) {
         }
         while x < dw {
             let i = (y * dw + x) * 3;
-            out[i..i + 3].copy_from_slice(&pixel(f, VIDEO_FORMAT_NV12, x * 2, y * 2));
+            let mut value = pixel(f, VIDEO_FORMAT_NV12, x * 2, y * 2);
+            if BGR {
+                value.swap(0, 2);
+            }
+            out[i..i + 3].copy_from_slice(&value);
             x += 1;
         }
     }
@@ -236,13 +279,13 @@ pub unsafe fn video_frame_to_rgb_into(
         && std::is_x86_feature_detected!("ssse3")
     {
         if std::is_x86_feature_detected!("avx2") {
-            nv12_half_avx2(f, dw, dh, out);
+            nv12_half_avx2::<false>(f, dw, dh, out);
         } else {
-            nv12_half(f, dw, dh, out);
+            nv12_half::<false>(f, dw, dh, out);
         }
         return true;
     }
-    if w % dw == 0 && h % dh == 0 {
+    if w.is_multiple_of(dw) && h.is_multiple_of(dh) {
         let sx = w / dw;
         let sy = h / dh;
         for y in 0..dh {
@@ -258,6 +301,49 @@ pub unsafe fn video_frame_to_rgb_into(
                 out[i..i + 3].copy_from_slice(&pixel(f, format, x * w / dw, y * h / dh));
             }
         }
+    }
+    true
+}
+
+/// # Safety
+/// Frame planes must cover their declared dimensions and strides until return.
+pub unsafe fn video_frame_to_bgr_into(
+    f: &video_data,
+    format: video_format,
+    w: usize,
+    h: usize,
+    dw: usize,
+    dh: usize,
+    out: &mut [u8],
+) -> bool {
+    if !valid(f, format, w, h)
+        || dw == 0
+        || dh == 0
+        || dw > w
+        || dh > h
+        || dw.checked_mul(dh).and_then(|n| n.checked_mul(3)) != Some(out.len())
+    {
+        return false;
+    }
+    #[cfg(target_arch = "x86_64")]
+    if format == VIDEO_FORMAT_NV12
+        && w == dw * 2
+        && h == dh * 2
+        && std::is_x86_feature_detected!("sse4.1")
+        && std::is_x86_feature_detected!("ssse3")
+    {
+        if std::is_x86_feature_detected!("avx2") {
+            nv12_half_avx2::<true>(f, dw, dh, out);
+        } else {
+            nv12_half::<true>(f, dw, dh, out);
+        }
+        return true;
+    }
+    if !video_frame_to_rgb_into(f, format, w, h, dw, dh, out) {
+        return false;
+    }
+    for pixel in out.chunks_exact_mut(3) {
+        pixel.swap(0, 2);
     }
     true
 }
@@ -382,6 +468,13 @@ mod tests {
             assert!(unsafe {
                 video_frame_to_rgb_into(&f, VIDEO_FORMAT_NV12, w, 4, dw, 2, &mut actual)
             });
+            let mut bgr = vec![0; actual.len()];
+            assert!(unsafe {
+                video_frame_to_bgr_into(&f, VIDEO_FORMAT_NV12, w, 4, dw, 2, &mut bgr)
+            });
+            for (rgb, bgr) in actual.chunks_exact(3).zip(bgr.chunks_exact(3)) {
+                assert_eq!(bgr, &[rgb[2], rgb[1], rgb[0]]);
+            }
             for dy in 0..2 {
                 for dx in 0..dw {
                     assert_eq!(

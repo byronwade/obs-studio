@@ -314,7 +314,13 @@ fn process_runner_nonzero_exit_and_timeout_are_failures() {
 }
 #[test]
 fn stdio_binary_emits_only_responses_and_handles_multiple_lines() {
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_logiccut-mcp"))
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_logiccut-mcp"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let mut child = command
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())

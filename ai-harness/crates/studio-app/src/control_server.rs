@@ -70,7 +70,7 @@ fn connection(
     s.set_write_timeout(Some(Duration::from_secs(2)))
         .map_err(|e| e.to_string())?;
     let start = std::time::Instant::now();
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(4096);
     let mut b = [0u8; 2048];
     let header_end = loop {
         if start.elapsed() > Duration::from_secs(3) || bytes.len() > 8192 {
@@ -103,7 +103,8 @@ fn connection(
     }
     if path == "/api" {
         let authorized = header.lines().any(|l| {
-            l == format!("X-Studio-Token: {token}") || l == format!("x-studio-token: {token}")
+            l.split_once(':')
+                .is_some_and(|(k, v)| k.eq_ignore_ascii_case("x-studio-token") && v.trim() == token)
         });
         if !first.starts_with("POST ") || !authorized {
             return response(
@@ -148,13 +149,18 @@ fn connection(
             Ok(v) => json!({"ok":true,"result":v}),
             Err(e) => json!({"ok":false,"error":e}),
         };
-        response(s, "200 OK", "application/json", body.to_string().as_bytes())
-            .map_err(|e| e.to_string())
+        response(
+            s,
+            "200 OK",
+            "application/json",
+            &serde_json::to_vec(&body).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())
     } else {
         let (file, mime) = match path {
             "/" | "/prototype.html" => ("prototype.html", "text/html; charset=utf-8"),
-            "/phase6.js" => ("phase6.js", "text/javascript; charset=utf-8"),
-            "/phase6.css" => ("phase6.css", "text/css; charset=utf-8"),
+            "/studio.js" => ("studio.js", "text/javascript; charset=utf-8"),
+            "/studio.css" => ("studio.css", "text/css; charset=utf-8"),
             "/Inter.woff2" => ("Inter.woff2", "font/woff2"),
             "/GeistMono.woff2" => ("GeistMono.woff2", "font/woff2"),
             _ => {

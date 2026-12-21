@@ -6,9 +6,11 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
 };
+#[path = "phase7.rs"]
+mod phase7;
 
 pub fn defaults() -> Value {
-    json!({"shortcuts":{"palette":"Ctrl+K","ai":"Ctrl+Shift+A","ai_alt":"Ctrl+/","record":"Ctrl+Shift+R","stream":"Ctrl+Shift+S","mute":"Ctrl+M","studio":"Ctrl+Shift+T","transition":"Space","help":"?"},"layout":{"left":280,"right":290,"mixer":210,"left_open":true,"right_open":true}})
+    json!({"shortcuts":{"palette":"Ctrl+K","ai":"Ctrl+Shift+A","ai_alt":"Ctrl+/","record":"Ctrl+Shift+R","stream":"Ctrl+Shift+S","mute":"Ctrl+M","studio":"Ctrl+Shift+T","transition":"Space","help":"?","left_drawer":"[","right_drawer":"]","theme":"T","room_inputs":"1","room_edit":"2","room_live":"3","room_color":"4","room_audio":"5","room_deliver":"6"},"layout":{"left":264,"right":320,"mixer":210,"left_open":true,"right_open":false},"appearance":{"theme":"dark","room":"inputs"}})
 }
 struct Data {
     settings: Value,
@@ -19,6 +21,7 @@ struct Data {
     jobs: Value,
     events: Vec<Value>,
     mapping: Value,
+    proposal: Value,
 }
 #[derive(Clone)]
 pub struct Phase6 {
@@ -41,11 +44,26 @@ impl Phase6 {
             .ok()
             .and_then(|v| serde_json::from_slice(&v).ok())
             .unwrap_or_else(defaults);
-        let settings = if valid_settings(&saved).is_ok() {
+        let mut settings = if valid_settings(&saved).is_ok() {
             saved
         } else {
             defaults()
         };
+        // Migrate old operator settings without discarding custom bindings.
+        if settings.get("appearance").is_none() {
+            settings["appearance"] = defaults()["appearance"].clone();
+        }
+        for (key, value) in defaults()["shortcuts"].as_object().unwrap() {
+            if settings["shortcuts"].get(key).is_none()
+                && !settings["shortcuts"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .any(|v| v == value)
+            {
+                settings["shortcuts"][key] = value.clone();
+            }
+        }
         let persisted: Value = std::fs::read(root.join("target/phase6-destinations.json"))
             .ok()
             .and_then(|v| serde_json::from_slice(&v).ok())
@@ -65,6 +83,7 @@ impl Phase6 {
                 jobs: json!({}),
                 events: vec![],
                 mapping: json!([]),
+                proposal: Value::Null,
             })),
             ai_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
@@ -228,6 +247,8 @@ impl Phase6 {
             }
             "logiccut_run" => self.queue_job(args),
             "logiccut_jobs" => Ok(self.data.lock().unwrap().jobs.clone()),
+            "grade" | "recordings" | "proposal" | "proposal_review" | "proposal_dismiss"
+            | "proposal_apply" | "export" => self.phase7(op, args),
             _ => Err(format!("Unknown Studio operation: {op}")),
         }
     }
@@ -289,6 +310,7 @@ impl Phase6 {
             .and_then(|v| v.as_str().map(str::to_owned));
         {
             let mut d = self.data.lock().unwrap();
+
             if d.active.contains(&id) {
                 return Err("Stop this destination before editing it".into());
             }
@@ -344,7 +366,7 @@ impl Phase6 {
     }
     fn queue_job(&self, args: Value) -> StudioResult<Value> {
         let preset = args["preset"].as_str().ok_or("Missing preset")?.to_owned();
-        if !["crispvoice", "speaker-switch", "silence-trim"].contains(&preset.as_str()) {
+        if !["crispvoice", "speaker-switch", "silence-trim", "export"].contains(&preset.as_str()) {
             return Err("Unknown LogicCut preset".into());
         }
         let id = uuid::Uuid::new_v4().to_string();
@@ -354,6 +376,20 @@ impl Phase6 {
         }
         {
             let mut d = self.data.lock().unwrap();
+            if d.jobs.as_object().unwrap().len() >= 100 {
+                let old: Vec<_> = d
+                    .jobs
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .filter(|(_, j)| j["status"] == "done" || j["status"] == "error")
+                    .take(50)
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                for id in old {
+                    d.jobs.as_object_mut().unwrap().remove(&id);
+                }
+            }
             if d.jobs
                 .as_object()
                 .unwrap()
@@ -428,6 +464,20 @@ impl Phase6 {
                     .into(),
                 args["name"].as_str().unwrap_or("Camera").into(),
             ),
+            "obs_connect_droidcam" => self.studio.connect_droidcam(
+                args["wifi_ip"]
+                    .as_str()
+                    .ok_or("Phone address required")?
+                    .into(),
+                args["wifi_port"]
+                    .as_u64()
+                    .and_then(|v| u16::try_from(v).ok())
+                    .filter(|v| *v > 0)
+                    .ok_or("Valid port required")?,
+                args["mode"].as_str().unwrap_or("wifi").into(),
+                args["activate"].as_bool().unwrap_or(true),
+                args["usb_device"].as_str().map(str::to_owned),
+            ),
             "logiccut_inspect" | "logiccut_run" | "logiccut_jobs" | "logiccut_mapping" => {
                 self.request(name, args)
             }
@@ -462,7 +512,7 @@ impl Phase6 {
                 args["model"].as_str().unwrap_or("gpt-6.1-sol"),
                 prompt,
                 self.studio.tool_catalog()?,
-                json!(self.studio.bootstrap()?),
+                json!({"studio":self.studio.bootstrap()?,"selection":args.get("context").cloned().unwrap_or(Value::Null)}),
             )?
         };
         let calls = plan["calls"].as_array().ok_or("Invalid AI plan")?;
@@ -551,6 +601,14 @@ fn valid_settings(v: &Value) -> StudioResult<()> {
     }
     if !v["layout"].is_object() {
         return Err("Layout must be an object".into());
+    }
+    if let Some(appearance) = v.get("appearance") {
+        if !["dark", "light"].contains(&appearance["theme"].as_str().unwrap_or(""))
+            || !["inputs", "edit", "live", "color", "audio", "deliver"]
+                .contains(&appearance["room"].as_str().unwrap_or(""))
+        {
+            return Err("Invalid theme or room".into());
+        }
     }
     Ok(())
 }

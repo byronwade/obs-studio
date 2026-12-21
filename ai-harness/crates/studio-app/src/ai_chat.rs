@@ -17,20 +17,32 @@ pub fn subscription(path: &Path) -> Value {
         .and_then(|s| serde_json::from_slice(&s).ok())
         .unwrap_or(Value::Null);
     let mode = auth["auth_mode"].as_str().unwrap_or("signed_out");
-    let claims: Value = auth["tokens"]["id_token"]
-        .as_str()
-        .and_then(|s| s.split('.').nth(1))
-        .and_then(|s| URL_SAFE_NO_PAD.decode(s).ok())
-        .and_then(|s| serde_json::from_slice(&s).ok())
-        .unwrap_or(Value::Null);
-    let expiry = claims["exp"].as_i64();
-    let expired = expiry.is_some_and(|t| t < chrono::Utc::now().timestamp());
-    let connected = mode == "chatgpt"
-        && auth["tokens"]["access_token"]
+    fn claims(token: &Value) -> Value {
+        token
             .as_str()
-            .is_some_and(|s| !s.is_empty());
-    json!({"connected":connected,"auth_mode":mode,"account_label":claims["email"].as_str().or(claims["name"].as_str()).unwrap_or("ChatGPT account"),
-        "needs_refresh":expired,"models":MODELS,"availability":"Requested models; entitlement is checked by Codex on each turn"})
+            .and_then(|s| s.split('.').nth(1))
+            .and_then(|s| URL_SAFE_NO_PAD.decode(s).ok())
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .unwrap_or(Value::Null)
+    }
+    let identity = claims(&auth["tokens"]["id_token"]);
+    let access = claims(&auth["tokens"]["access_token"]);
+    let present = |key: &str| {
+        auth["tokens"][key]
+            .as_str()
+            .is_some_and(|s| !s.trim().is_empty())
+    };
+    // An ID token describes identity, not authorization. Codex owns refresh;
+    // an expired identity claim must never mark a working OAuth session stale.
+    let access_expired = access["exp"]
+        .as_i64()
+        .is_some_and(|t| t <= chrono::Utc::now().timestamp());
+    let refreshable = present("refresh_token");
+    let connected =
+        mode == "chatgpt" && ((present("access_token") && !access_expired) || refreshable);
+    let needs_refresh = mode == "chatgpt" && !connected && present("access_token");
+    json!({"connected":connected,"auth_mode":mode,"account_label":identity["email"].as_str().or(identity["name"].as_str()).unwrap_or("ChatGPT account"),
+        "needs_refresh":needs_refresh,"status":if connected {"ready"} else if needs_refresh {"reauthenticate"} else {"signed_out"},"models":MODELS,"availability":"Local OAuth credentials available; model entitlement is checked by Codex on each turn"})
 }
 pub fn codex_command() -> Command {
     // Invoke the actual executable, never cmd.exe with user-controlled prompt text.
@@ -143,7 +155,7 @@ pub fn plan_turn(model: &str, prompt: &str, tools: Value, context: Value) -> Res
         .lines()
         .filter_map(|s| serde_json::from_str::<Value>(s).ok())
         .filter(|v| v["type"] == "item.completed" && v["item"]["type"] == "agent_message")
-        .last()
+        .next_back()
         .ok_or("Codex returned no assistant response")?;
     serde_json::from_str(result["item"]["text"].as_str().unwrap_or(""))
         .map_err(|_| "Codex returned an invalid Studio response".into())
@@ -160,7 +172,8 @@ mod tests {
         let v = subscription(&p);
         assert_eq!(v["connected"], true);
         assert_eq!(v["account_label"], "byron@example.test");
-        assert_eq!(v["needs_refresh"], true);
+        assert_eq!(v["needs_refresh"], false);
+        assert_eq!(v["status"], "ready");
         assert!(!v.to_string().contains("secret"));
     }
     #[test]
@@ -170,6 +183,26 @@ mod tests {
         assert_eq!(subscription(&p)["connected"], false);
         std::fs::write(&p, "invalid").unwrap();
         assert_eq!(subscription(&p)["connected"], false);
+    }
+    #[test]
+    fn expired_access_can_refresh_but_unusable_sessions_require_sign_in() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("auth.json");
+        let claim = URL_SAFE_NO_PAD.encode(br#"{"exp":1}"#);
+        let mut auth =
+            json!({"auth_mode":"chatgpt","tokens":{"access_token":format!("x.{claim}.y")}});
+        std::fs::write(&p, auth.to_string()).unwrap();
+        assert_eq!(subscription(&p)["connected"], false);
+        assert_eq!(subscription(&p)["needs_refresh"], true);
+        auth["tokens"]["refresh_token"] = json!("private-refresh");
+        std::fs::write(&p, auth.to_string()).unwrap();
+        assert_eq!(subscription(&p)["connected"], true);
+        assert!(!subscription(&p).to_string().contains("private-refresh"));
+        auth["auth_mode"] = json!("signed_out");
+        std::fs::write(&p, auth.to_string()).unwrap();
+        assert_eq!(subscription(&p)["connected"], false);
+        std::fs::write(&p, json!({"auth_mode":"chatgpt","tokens":{}}).to_string()).unwrap();
+        assert_eq!(subscription(&p)["status"], "signed_out");
     }
     #[test]
     fn unsupported_model_rejected_before_process() {

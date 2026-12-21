@@ -18,7 +18,7 @@ def main():
     env = dict(os.environ, LOGICCUT_MOCK_OBS='1')
     report = dict(passed=False, capture='mock; real local subscription', executable_sha256=hashlib.sha256(executable.read_bytes()).hexdigest())
     http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    child = subprocess.Popen([str(executable),'--serve-ui'],cwd=ROOT,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    child = subprocess.Popen([str(executable),'--serve-ui'],cwd=ROOT,env=env,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW)
     api = None
     try:
         until = time.monotonic()+40
@@ -57,6 +57,8 @@ def main():
         after = api('subscription')
         report['subscription_after'] = {k:after[k] for k in ['connected','auth_mode','needs_refresh']}
         report['logiccut'] = api('logiccut_inspect')
+        assert report.get('live_model',{}).get('passed'), 'No real subscription turn completed'
+        assert after['connected'] and not after['needs_refresh'], 'Working OAuth session must display Ready'
         report['passed'] = True
         report['live_model_available'] = report.get('live_model',{}).get('passed',False)
     finally:
@@ -71,7 +73,7 @@ def main():
             child.terminate()
             child.wait(timeout=10)
         report['gateway_exit_code'] = child.returncode
-        (ROOT/'target/phase6-bridges.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
+        (ROOT/'target/phase7-bridges.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
         print(json.dumps(report,indent=2))
 
 

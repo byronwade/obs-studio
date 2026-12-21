@@ -823,47 +823,6 @@ impl StudioState {
 }
 
 #[tauri::command]
-pub async fn studio_list_cameras(state: tauri::State<'_, StudioState>) -> StudioResult<Value> {
-    let s = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || s.list_cameras(false))
-        .await
-        .map_err(|e| e.to_string())?
-}
-#[tauri::command]
-pub async fn studio_refresh_cameras(state: tauri::State<'_, StudioState>) -> StudioResult<Value> {
-    let s = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || s.list_cameras(true))
-        .await
-        .map_err(|e| e.to_string())?
-}
-#[tauri::command]
-pub async fn studio_select_camera(
-    state: tauri::State<'_, StudioState>,
-    device_id: String,
-    name: String,
-) -> StudioResult<Value> {
-    let s = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || s.select_camera(device_id, name))
-        .await
-        .map_err(|e| e.to_string())?
-}
-#[tauri::command]
-pub async fn studio_connect_droidcam(
-    state: tauri::State<'_, StudioState>,
-    wifi_ip: String,
-    wifi_port: u16,
-    mode: String,
-    activate: bool,
-    usb_device: Option<String>,
-) -> StudioResult<Value> {
-    let s = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        s.connect_droidcam(wifi_ip, wifi_port, mode, activate, usb_device)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-#[tauri::command]
 pub fn studio_window_minimize(window: tauri::Window) -> StudioResult<()> {
     window.minimize().map_err(|e| e.to_string())
 }
@@ -888,10 +847,6 @@ pub async fn studio_window_close(
         .await
         .map_err(|e| e.to_string())??;
     window.close().map_err(|e| e.to_string())
-}
-#[tauri::command]
-pub fn studio_window_is_maximized(window: tauri::Window) -> StudioResult<bool> {
-    window.is_maximized().map_err(|e| e.to_string())
 }
 #[tauri::command]
 pub fn studio_window_start_dragging(window: tauri::Window) -> StudioResult<()> {

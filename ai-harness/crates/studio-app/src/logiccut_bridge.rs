@@ -15,7 +15,13 @@ pub fn python() -> PathBuf {
 }
 pub fn inspect() -> Value {
     let root = Path::new(REPO);
-    let health = Command::new("git")
+    let mut command = Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    let health = command
         .args(["-C", REPO, "status", "--porcelain", "--untracked-files=no"])
         .output()
         .ok()
@@ -33,7 +39,7 @@ pub fn inspect() -> Value {
         "presets":[{"id":"crispvoice","name":"CrispVoice · −16.0 LUFS"},{"id":"speaker-switch","name":"Multi-cam · active speaker"},{"id":"silence-trim","name":"Silence / approved filler trim"}],"outputs":"ai-harness/target/logiccut-jobs","writes_to_repo":false})
 }
 pub fn run(root: &Path, id: &str, preset: &str, config: Value) -> StudioResult<Value> {
-    if !["crispvoice", "speaker-switch", "silence-trim"].contains(&preset) {
+    if !["crispvoice", "speaker-switch", "silence-trim", "export"].contains(&preset) {
         return Err("Unknown LogicCut preset".into());
     }
     let output = root.join("target/logiccut-jobs").join(id);

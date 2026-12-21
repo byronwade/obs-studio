@@ -193,7 +193,7 @@ unsafe extern "C" fn capture(param: *mut c_void, raw: *mut ffi::video_data) {
     let Ok(mut slot) = s.staging.try_lock() else {
         return;
     };
-    if !ffi::video_frame_to_rgb_into(
+    if !ffi::video_frame_to_bgr_into(
         &*raw,
         c.format,
         c.width,
@@ -231,7 +231,7 @@ fn encode(s: Arc<Shared>) {
         }
         let start = Instant::now();
         let result =
-            ffi::encode_preview_jpeg_into(&rgb, s.width as u16, s.height as u16, &mut scratch);
+            ffi::encode_preview_bgr_jpeg_into(&rgb, s.width as u16, s.height as u16, &mut scratch);
         let elapsed = start.elapsed().as_micros() as u64;
         let mut f = s.frames.lock().unwrap_or_else(|p| p.into_inner());
         if result.is_err() {
@@ -686,8 +686,8 @@ impl ScenePreview {
         register_view_output(preview.lib.clone())?;
         preview.activation = unsafe {
             (preview.lib.obs_output_create)(
-                b"logiccut_preview_raw\0".as_ptr().cast(),
-                b"LogicCut preview activation\0".as_ptr().cast(),
+                c"logiccut_preview_raw".as_ptr(),
+                c"LogicCut preview activation".as_ptr(),
                 std::ptr::null_mut(),
                 std::ptr::null_mut(),
             )
@@ -786,7 +786,7 @@ struct ViewOutput {
     output: *mut ffi::obs_output_t,
 }
 unsafe extern "C" fn view_name(_: *mut c_void) -> *const std::ffi::c_char {
-    b"LogicCut private raw preview\0".as_ptr().cast()
+    c"LogicCut private raw preview".as_ptr()
 }
 unsafe extern "C" fn view_create(
     _: *mut ffi::obs_data_t,
@@ -838,7 +838,7 @@ fn register_view_output(lib: Arc<ffi::ObsLibrary>) -> Result<(), String> {
         index += 1;
     }
     let mut info: ffi::obs_output_info = unsafe { std::mem::zeroed() };
-    info.id = b"logiccut_preview_raw\0".as_ptr().cast();
+    info.id = c"logiccut_preview_raw".as_ptr();
     info.flags = ffi::OBS_OUTPUT_VIDEO;
     info.get_name = Some(view_name);
     info.create = Some(view_create);

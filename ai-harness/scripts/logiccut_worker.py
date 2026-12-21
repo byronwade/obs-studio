@@ -36,6 +36,24 @@ def main(preset, output, config):
     output.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(ROOT).free < 9 * 1024**3:
         raise ValueError('Processing paused: keep C: above 8 GiB free')
+    if preset == 'export':
+        source = media_file(config.get('file', ''))
+        mode = config.get('preset', 'master')
+        filters = {'master': 'scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2',
+                   'shorts': 'scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920',
+                   'clip': 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2'}
+        if mode not in filters:
+            raise ValueError('Unknown export preset')
+        destination = output / f'{mode}.mp4'
+        command = ['ffmpeg', '-nostdin', '-v', 'error', '-i', str(source)]
+        if mode in ['shorts', 'clip']:
+            seconds = float(config.get('seconds', 30))
+            if not 1 <= seconds <= 180:
+                raise ValueError('Clip duration must be 1-180 seconds')
+            command += ['-t', str(seconds)]
+        command += ['-vf', filters[mode], '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-movflags', '+faststart', str(destination)]
+        run(command)
+        return dict(preset=preset, output=str(destination), original_preserved=True, review_required=True)
     sys.path.insert(0, str(REPO))
     # Redirect the imported runtime's scratch root before importing media modules.
     from logiccut import common
@@ -53,6 +71,19 @@ def main(preset, output, config):
         destination = output / ('master.mp4' if 'video' in info else 'master.wav')
         result = export(dict(file=str(source), out=str(destination), audio_track=config.get('audio_track', 0),
                              crispvoice=dict(enabled=True, required=True, cache_dir=str(output / 'crispvoice-cache'))))
+        if 'target_lufs' in config:
+            target = float(config['target_lufs'])
+            if not -24 <= target <= -9:
+                raise ValueError('Target loudness must be -24 to -9 LUFS')
+            mastered = output / ('loudness.mp4' if 'video' in info else 'loudness.wav')
+            measure = subprocess.run(['ffmpeg', '-nostdin', '-v', 'info', '-i', str(destination), '-af', f'loudnorm=I={target}:TP=-2:LRA=11:print_format=json', '-f', 'null', '-'], stdin=subprocess.DEVNULL, capture_output=True, timeout=180, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            text = measure.stderr.decode('utf-8', 'replace')
+            measured = json.loads(text[text.rfind('{'):text.rfind('}')+1])
+            loudnorm = f"loudnorm=I={target}:TP=-2:LRA=11:measured_I={measured['input_i']}:measured_TP={measured['input_tp']}:measured_LRA={measured['input_lra']}:measured_thresh={measured['input_thresh']}:offset={measured['target_offset']}:linear=true:print_format=json"
+            command = ['ffmpeg', '-nostdin', '-v', 'error', '-i', str(destination), '-af', loudnorm]
+            command += ['-c:v', 'copy', '-c:a', 'aac'] if 'video' in info else ['-c:a', 'pcm_s24le']
+            run(command + [str(mastered)])
+            result = dict(crispvoice=result, output=str(mastered), target_lufs=target, measured_input=measured)
         return dict(preset=preset, result=result, original_preserved=True, review_required=True)
 
     import numpy as np

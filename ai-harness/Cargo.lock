@@ -2043,6 +2043,7 @@ dependencies = [
  "libloading 0.8.9",
  "serde",
  "thiserror 2.0.21",
+ "windows",
 ]
 
 [[package]]
@@ -2097,7 +2098,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -3579,9 +3579,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tempfile",
- "thiserror 2.0.21",
  "tokio",
- "tracing",
  "uuid",
 ]
 
