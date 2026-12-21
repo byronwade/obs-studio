@@ -1,10 +1,12 @@
 //! Newline-delimited JSON-RPC 2.0 MCP requests with schema-validated studio tools.
 mod runner;
+mod studio_tools;
 use obs_bridge::*;
 pub use runner::*;
 use schemars::{schema_for, JsonSchema};
 use serde::Deserialize;
 use serde_json::{json, Value};
+pub use studio_tools::{studio_tools, validate_studio_tool};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -148,6 +150,7 @@ pub fn tools() -> Vec<Value> {
     tool::<DispatchRequest>("logiccut_dispatch","Send intake, greenscreen, editing_craft, or render to the configured LogicCut runner with recording and studio manifest paths."),
 ];
     list.extend(feature_tools());
+    list.extend(studio_tools());
     list
 }
 
@@ -263,6 +266,13 @@ impl<B: StudioBackend, R: LogicCutRunner> McpServer<B, R> {
         }
     }
     fn call(&mut self, name: &str, args: Value) -> std::result::Result<Value, (i32, String)> {
+        if studio_tools().iter().any(|t| t["name"] == name) {
+            validate_studio_tool(name, &args).map_err(|message| (-32602, message))?;
+            return Err((
+                -32602,
+                "Connect these session tools to the running Studio using --studio-root".into(),
+            ));
+        }
         let result: obs_bridge::Result<Value> = match name {
             "obs_select_scene" => {
                 let p: SelectScene = decode(args)?;

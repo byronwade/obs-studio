@@ -38,7 +38,15 @@ impl Phase6 {
                 let preset = args["preset"]
                     .as_str()
                     .ok_or("Choose a processing preset")?;
-                if !["silence-trim", "crispvoice", "speaker-switch"].contains(&preset) {
+                if ![
+                    "silence-trim",
+                    "crispvoice",
+                    "speaker-switch",
+                    "clean-cut",
+                    "condensed",
+                ]
+                .contains(&preset)
+                {
                     return Err("Unknown proposal preset".into());
                 }
                 let config = args.get("config").cloned().ok_or("Select media first")?;

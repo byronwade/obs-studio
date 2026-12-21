@@ -15,6 +15,33 @@ struct HotkeyData {
     action: String,
     queue: Arc<Mutex<Vec<String>>>,
 }
+struct BitrateSample {
+    at: Instant,
+    bytes: u64,
+    rate: Option<f64>,
+}
+impl BitrateSample {
+    fn new(at: Instant, bytes: u64) -> Self {
+        Self {
+            at,
+            bytes,
+            rate: None,
+        }
+    }
+    fn observe(&mut self, now: Instant, bytes: u64, active: bool) -> Option<f64> {
+        let elapsed = now.saturating_duration_since(self.at).as_secs_f64();
+        if !active || bytes < self.bytes {
+            *self = Self::new(now, bytes);
+            return None;
+        }
+        if elapsed >= 0.25 {
+            self.rate = Some((bytes - self.bytes) as f64 * 8. / elapsed / 1000.);
+            self.at = now;
+            self.bytes = bytes;
+        }
+        self.rate
+    }
+}
 unsafe extern "C" fn hotkey(
     data: *mut c_void,
     _id: ffi::obs_hotkey_id,
@@ -44,7 +71,7 @@ pub(super) struct NativeFeatures {
     cpu: *mut ffi::os_cpu_usage_info_t,
     hotkeys: BTreeMap<String, HotkeyBinding>,
     pub(super) hotkey_queue: Arc<Mutex<Vec<String>>>,
-    stats_samples: BTreeMap<String, (Instant, u64)>,
+    stats_samples: BTreeMap<String, BitrateSample>,
 }
 impl Default for NativeFeatures {
     fn default() -> Self {
@@ -995,15 +1022,12 @@ impl LibObsBackend {
                 for (name, output) in &self.features.outputs {
                     let active = unsafe { (self.lib.obs_output_active)(output.raw) };
                     let bytes = unsafe { total_bytes(output.raw) };
-                    let previous = self
+                    let bitrate = self
                         .features
                         .stats_samples
-                        .insert(name.clone(), (now, bytes));
-                    let bitrate = previous.and_then(|(at, before)| {
-                        let elapsed = now.duration_since(at).as_secs_f64();
-                        (active && bytes >= before && elapsed > 0.05)
-                            .then(|| (bytes - before) as f64 * 8.0 / elapsed / 1000.0)
-                    });
+                        .entry(name.clone())
+                        .or_insert_with(|| BitrateSample::new(now, bytes))
+                        .observe(now, bytes, active);
                     output_stats.insert(name.clone(), json!({"active":active,"total_bytes":bytes,
                         "total_frames":unsafe { total_frames(output.raw) },
                         "dropped_frames":unsafe { dropped_fn(output.raw) },"bitrate_kbps":bitrate,"rtt_ms":null}));
@@ -1285,6 +1309,28 @@ impl LibObsBackend {
 #[cfg(test)]
 mod phase5_tests {
     use super::*;
+    #[test]
+    fn concurrent_pollers_reuse_a_stable_bitrate_window() {
+        let now = Instant::now();
+        let mut sample = BitrateSample::new(now, 0);
+        assert_eq!(sample.observe(now, 0, true), None);
+        assert_eq!(
+            sample.observe(now + std::time::Duration::from_secs(1), 125000, true),
+            Some(1000.)
+        );
+        assert_eq!(
+            sample.observe(now + std::time::Duration::from_millis(1010), 126250, true),
+            Some(1000.)
+        );
+        assert_eq!(
+            sample.observe(now + std::time::Duration::from_secs(2), 250000, true),
+            Some(1000.)
+        );
+        assert_eq!(
+            sample.observe(now + std::time::Duration::from_secs(3), 0, false),
+            None
+        );
+    }
     #[test]
     fn missing_or_wrong_native_feature_arguments_report_errors() {
         for args in [Value::Null, json!({}), json!({"source_id":17})] {

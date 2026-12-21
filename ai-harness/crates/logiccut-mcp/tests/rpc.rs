@@ -56,12 +56,12 @@ fn all_tools_have_valid_complete_json_schemas() {
     let mut server = McpServer::default();
     let response = request(&mut server, "tools/list", json!({}));
     let tools = response["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 43);
+    assert_eq!(tools.len(), 52);
     let names = tools
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(names.len(), 43);
+    assert_eq!(names.len(), 52);
     for tool in tools {
         let schema = &tool["inputSchema"];
         assert_eq!(schema["type"], "object");
@@ -347,7 +347,7 @@ fn stdio_binary_emits_only_responses_and_handles_multiple_lines() {
     assert_eq!(lines.len(), 3);
     assert_eq!(lines[0]["id"], 1);
     assert_eq!(lines[1]["error"]["code"], -32700);
-    assert_eq!(lines[2]["result"]["tools"].as_array().unwrap().len(), 43);
+    assert_eq!(lines[2]["result"]["tools"].as_array().unwrap().len(), 52);
 }
 
 #[test]

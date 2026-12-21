@@ -377,6 +377,31 @@ pub unsafe fn video_frame_non_black(
         >= 1
 }
 
+/// Sample 64 RGB pixels for normalized luma and a deterministic change signature.
+/// # Safety
+/// Same plane lifetime requirements as video_frame_to_rgb_into.
+pub unsafe fn video_frame_watchdog(
+    f: &video_data,
+    format: video_format,
+    w: usize,
+    h: usize,
+) -> Option<(f64, u64)> {
+    if !valid(f, format, w, h) {
+        return None;
+    }
+    let mut luma = 0.;
+    let mut signature = 14695981039346656037u64;
+    for i in 0..64 {
+        let x = (i % 8 * w / 8 + w / 16).min(w - 1);
+        let y = (i / 8 * h / 8 + h / 16).min(h - 1);
+        let rgb = pixel(f, format, x, y);
+        luma += (0.2126 * rgb[0] as f64 + 0.7152 * rgb[1] as f64 + 0.0722 * rgb[2] as f64) / 255.;
+        for byte in rgb {
+            signature = (signature ^ byte as u64).wrapping_mul(1099511628211);
+        }
+    }
+    Some((luma / 64., signature))
+}
 /// # Safety
 /// Same plane lifetime requirements as video_frame_to_rgb_into.
 pub unsafe fn video_frame_to_rgb(
@@ -395,6 +420,24 @@ pub unsafe fn video_frame_to_rgb(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn watchdog_samples_luma_and_picture_changes_without_allocating() {
+        let mut rgb = vec![0u8; 8 * 8 * 4];
+        let mut frame: video_data = unsafe { std::mem::zeroed() };
+        frame.data[0] = rgb.as_mut_ptr();
+        frame.linesize[0] = 8 * 4;
+        let dark = unsafe { video_frame_watchdog(&frame, VIDEO_FORMAT_BGRA, 8, 8) }.unwrap();
+        assert_eq!(dark.0, 0.);
+        rgb.fill(255);
+        let bright = unsafe { video_frame_watchdog(&frame, VIDEO_FORMAT_BGRA, 8, 8) }.unwrap();
+        assert!((bright.0 - 1.).abs() < 1e-6);
+        assert_ne!(dark.1, bright.1);
+        assert_eq!(
+            bright,
+            unsafe { video_frame_watchdog(&frame, VIDEO_FORMAT_BGRA, 8, 8) }.unwrap()
+        );
+        assert!(unsafe { video_frame_watchdog(&frame, VIDEO_FORMAT_BGRA, 0, 0) }.is_none());
+    }
     #[test]
     fn all_formats_strides_downsample_and_reuse_output() {
         let mut f: video_data = unsafe { std::mem::zeroed() };

@@ -1,0 +1,2 @@
+# Keep the non-Git LogicCut delivery payload byte-identical across checkouts.
+/integrations/logiccut/** text eol=lf

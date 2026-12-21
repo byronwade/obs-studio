@@ -52,7 +52,7 @@ def main():
     report['html_errors'] = [str(e) for e in parser.errors]
     meta = ROOT/'target/phase6-server.json';meta.unlink(missing_ok=True)
     env = dict(os.environ, LOGICCUT_MOCK_OBS='1')
-    log = (Path(r'C:/Users/bcw19/agent-tools/phase8-20261221')/'ui-server.log').open('w', encoding='utf-8')
+    log = (Path(os.environ.get('TEMP', ROOT/'target'))/'ui-server.log').open('w', encoding='utf-8')
     vault = ROOT/'target/phase6-destinations.json';vault_snapshot = vault.read_bytes() if vault.exists() else None
     child = subprocess.Popen([str(exe), '--serve-ui'], cwd=ROOT, env=env, stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW)
     http = urllib.request.build_opener(urllib.request.ProxyHandler({}));saved = None;auth = None;browser = None

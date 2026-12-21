@@ -523,6 +523,8 @@ impl Inner {
             for key in [
                 "preview_url",
                 "frames_rendered",
+                "watchdog_mean_luma",
+                "watchdog_picture_frozen",
                 "non_black_frames",
                 "has_non_black_frame",
                 "fps",

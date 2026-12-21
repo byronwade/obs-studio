@@ -8,9 +8,12 @@ use std::{
 };
 #[path = "phase7.rs"]
 mod phase7;
+#[path = "session_gateway.rs"]
+mod session_gateway;
+pub use session_gateway::ProductionMonitor;
 
 pub fn defaults() -> Value {
-    json!({"shortcuts":{"palette":"Ctrl+K","ai":"Ctrl+Shift+A","ai_alt":"Ctrl+/","record":"Ctrl+Shift+R","stream":"Ctrl+Shift+S","mute":"Ctrl+M","studio":"Ctrl+Shift+T","transition":"Space","help":"?","left_drawer":"[","right_drawer":"]","theme":"T","room_inputs":"1","room_edit":"2","room_live":"3","room_color":"4","room_audio":"5","room_deliver":"6"},"layout":{"left":264,"right":320,"mixer":210,"left_open":true,"right_open":false},"appearance":{"theme":"dark","room":"inputs"}})
+    json!({"shortcuts":{"marker":"Ctrl+Shift+M","hide_screen":"Ctrl+Alt+H","palette":"Ctrl+K","ai":"Ctrl+Shift+A","ai_alt":"Ctrl+/","record":"Ctrl+Shift+R","stream":"Ctrl+Shift+S","mute":"Ctrl+M","studio":"Ctrl+Shift+T","transition":"Space","help":"?","left_drawer":"[","right_drawer":"]","theme":"T","room_inputs":"1","room_edit":"2","room_live":"3","room_color":"4","room_audio":"5","room_deliver":"6"},"layout":{"left":264,"right":320,"mixer":210,"left_open":true,"right_open":false},"appearance":{"theme":"dark","room":"inputs"}})
 }
 struct Data {
     settings: Value,
@@ -30,6 +33,7 @@ pub struct Phase6 {
     data: Arc<Mutex<Data>>,
     ai_busy: Arc<std::sync::atomic::AtomicBool>,
     progress: Arc<Mutex<Option<ai_chat::Progress>>>,
+    creator: Arc<Mutex<session_gateway::CreatorRuntime>>,
 }
 impl Phase6 {
     pub fn new(studio: StudioState, root: PathBuf) -> Self {
@@ -72,6 +76,7 @@ impl Phase6 {
         let destinations =
             serde_json::from_value(persisted["destinations"].clone()).unwrap_or_default();
         let keys = serde_json::from_value(persisted["keys"].clone()).unwrap_or_default();
+        let creator = Arc::new(Mutex::new(session_gateway::CreatorRuntime::new(&root)));
         Self {
             studio,
             root,
@@ -88,6 +93,7 @@ impl Phase6 {
             })),
             ai_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             progress: Arc::new(Mutex::new(None)),
+            creator,
         }
     }
     pub fn set_ai_progress(&self, progress: ai_chat::Progress) {
@@ -96,6 +102,30 @@ impl Phase6 {
     pub fn request(&self, op: &str, args: Value) -> StudioResult<Value> {
         crate::security::validate_paths(&args, &self.root)?;
         match op {
+            "watchdog_state"
+            | "watchdog_eval"
+            | "watchdog_handle"
+            | "session_state"
+            | "marker_add"
+            | "marker_rename"
+            | "marker_delete"
+            | "marker_undo"
+            | "marker_list"
+            | "marker_export_sidecar"
+            | "replay_config"
+            | "save_clip"
+            | "hide_screen"
+            | "takeover_set"
+            | "countdown_set"
+            | "sound_list"
+            | "sound_add"
+            | "sound_update"
+            | "sound_remove"
+            | "sound_play"
+            | "sound_stop"
+            | "sound_stop_all"
+            | "agent_mcp_plan"
+            | "agent_mcp_install" => self.creator_request(op, args),
             "bootstrap" => Ok(
                 json!({"studio":self.studio.bootstrap()?,"settings":self.data.lock().unwrap().settings,"subscription":ai_chat::subscription(&ai_chat::auth_path()),"destinations":self.destinations(),"logiccut":logiccut_bridge::inspect(),"catalog":self.studio.tool_catalog()?}),
             ),
@@ -377,11 +407,21 @@ impl Phase6 {
     }
     fn queue_job(&self, args: Value) -> StudioResult<Value> {
         let preset = args["preset"].as_str().ok_or("Missing preset")?.to_owned();
-        if !["crispvoice", "speaker-switch", "silence-trim", "export"].contains(&preset.as_str()) {
+        if ![
+            "crispvoice",
+            "speaker-switch",
+            "silence-trim",
+            "clean-cut",
+            "condensed",
+            "export",
+        ]
+        .contains(&preset.as_str())
+        {
             return Err("Unknown LogicCut preset".into());
         }
         let id = uuid::Uuid::new_v4().to_string();
         let config = args.get("config").cloned().unwrap_or(json!({}));
+        crate::security::validate_paths(&config, &self.root)?;
         if !config["file"].is_string() && !config["mapping"].is_array() {
             return Err("Select a local recording or ingest mapping first".into());
         }
@@ -417,7 +457,19 @@ impl Phase6 {
         let job_id = id.clone();
         std::thread::spawn(move || {
             this.data.lock().unwrap().jobs[&job_id]["status"] = json!("running");
+            let clip_mark = config["clip_mark"] == true;
+            let clip_source = config["file"].clone();
             let result = logiccut_bridge::run(&this.root, &job_id, &preset, config);
+            if clip_mark {
+                if let Ok(value) = &result {
+                    if let Some(end) = value["source_end_s"].as_f64() {
+                        let _ = this.creator_request(
+                            "marker_add",
+                            json!({"timestamp_s":end,"title":"Replay clip","kind":"clip_mark","source":clip_source}),
+                        );
+                    }
+                }
+            }
             let mut d = this.data.lock().unwrap();
             let j = &mut d.jobs[&job_id];
             j["status"] = json!(if result.is_ok() { "done" } else { "error" });
@@ -429,7 +481,27 @@ impl Phase6 {
         Ok(json!({"id":id,"status":"queued"}))
     }
     pub fn tool(&self, name: &str, args: Value) -> StudioResult<Value> {
+        logiccut_mcp::validate_studio_tool(name, &args)?;
         crate::security::validate_paths(&args, &self.root)?;
+        // Serialize capture mutations with the privacy toggle; no new capture can
+        // become visible between the visibility snapshot and its suppression.
+        let _capture_guard = if matches!(
+            name,
+            "obs_add_source"
+                | "obs_set_transform"
+                | "obs_set_scene_item_state"
+                | "obs_update_source_settings"
+                | "obs_import_scene_collection"
+                | "obs_create_group"
+                | "obs_select_camera"
+                | "obs_connect_droidcam"
+        ) {
+            let runtime = self.creator.lock().unwrap();
+            runtime.require_visible_capture()?;
+            Some(runtime)
+        } else {
+            None
+        };
         let mut args = args;
         if matches!(
             name,
@@ -448,6 +520,22 @@ impl Phase6 {
             }
         }
         match name {
+            "watchdog_status" => self.request("watchdog_state", args),
+            "handle_watchdog_alert" => self.request("watchdog_handle", args),
+            "add_session_marker" => self.request("marker_add", args),
+            "list_session_markers" => self.request("marker_list", args),
+            "set_hide_screen" => self.request("hide_screen", args),
+            "set_takeover" => self.request("takeover_set", args),
+            "play_sound" => self.request("sound_play", args),
+            "stop_sounds" => self.request("sound_stop_all", args),
+            "run_clean_cut" => {
+                let preset = if args["mode"] == "condensed" {
+                    "condensed"
+                } else {
+                    "clean-cut"
+                };
+                self.queue_job(json!({"preset":preset,"config":args}))
+            }
             "studio_propose_edit" => self.phase7("proposal", args),
             "studio_apply_edit" => self.phase7("proposal_apply", args),
             "studio_grade" => self.phase7("grade", args),
@@ -465,9 +553,13 @@ impl Phase6 {
                     .ok_or("Scene unavailable")?;
                 self.studio.select_scene(scene.name.clone())
             }
-            "obs_create_scene" => self
-                .studio
-                .create_scene(args["name"].as_str().ok_or("Scene name required")?.into()),
+            "obs_create_scene" => {
+                let scene = self
+                    .studio
+                    .create_scene(args["name"].as_str().ok_or("Scene name required")?.into())?;
+                self.refresh_takeover()?;
+                Ok(scene)
+            }
             "obs_start_recording" => self.studio.start_recording(
                 Some(
                     self.root
@@ -548,7 +640,7 @@ impl Phase6 {
             let mut catalog = self.studio.tool_catalog()?;
             catalog.as_array_mut().ok_or("Invalid tool catalog")?.extend([
                 json!({"name":"studio_apply_edit","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}),
-                json!({"name":"studio_propose_edit","inputSchema":{"type":"object","properties":{"preset":{"enum":["silence-trim","crispvoice","speaker-switch"]},"config":{"type":"object","properties":{"file":{"type":"string"}}}},"required":["preset","config"]}}),
+                json!({"name":"studio_propose_edit","inputSchema":{"type":"object","properties":{"preset":{"enum":["silence-trim","crispvoice","speaker-switch","clean-cut","condensed"]},"config":{"type":"object","properties":{"file":{"type":"string"}}}},"required":["preset","config"]}}),
                 json!({"name":"studio_grade","inputSchema":{"type":"object","properties":{"scene":{"type":"string"},"source":{"type":"string"},"exposure":{"type":"number"},"contrast":{"type":"number"},"temperature":{"type":"number"},"tint":{"type":"number"},"saturation":{"type":"number"},"look":{"enum":["neutral","warm","cool"]}},"required":["scene","source","exposure","contrast","temperature","tint","saturation"]}})
             ]);
             // Release the proposal mutex before waiting for the provider so UI
@@ -609,7 +701,12 @@ impl Phase6 {
 pub fn direct_plan(prompt: &str) -> Option<Value> {
     let text = prompt.trim();
     let p = text.to_lowercase();
-    let (tool, args) = if let Some(s) = text.strip_prefix('/') {
+    let (tool, args) = if let Some(title) = text.strip_prefix("/marker ") {
+        (
+            "add_session_marker".into(),
+            json!({"title":title,"kind":"marker"}),
+        )
+    } else if let Some(s) = text.strip_prefix('/') {
         let (name, raw) = s.split_once(' ').unwrap_or((s, "{}"));
         (name.to_owned(), serde_json::from_str(raw).ok()?)
     } else if ["list scenes", "show scenes", "inspect studio"].contains(&p.as_str()) {

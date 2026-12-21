@@ -11,7 +11,7 @@ import wave
 
 REPO = Path(r'C:\Users\bcw19\Documents\Codex\2026-12-11\i-need-a-lot-of-videos\logiccut')
 ROOT = Path(__file__).resolve().parents[1]
-TEMP_ROOT = Path(r'C:/Users/bcw19/agent-tools/phase8-20261221/worker-cache')
+TEMP_ROOT = Path(r'C:/Users/bcw19/agent-tools/videorc-impl-20261221/worker-cache')
 sys.dont_write_bytecode = True
 
 
@@ -51,15 +51,25 @@ def main(preset, output, config):
         if mode not in filters:
             raise ValueError('Unknown export preset')
         destination = output / f'{mode}.mp4'
-        command = ['ffmpeg', '-nostdin', '-v', 'error', '-i', str(source)]
+        command = ['ffmpeg', '-nostdin', '-v', 'error']
+        source_duration = None
+        if config.get('tail'):
+            info = json.loads(run(['ffprobe', '-v', 'error', '-show_format', '-of', 'json', str(source)]))
+            source_duration = float(info['format']['duration'])
+            seconds = float(config.get('seconds', 30))
+            if not math.isfinite(source_duration) or source_duration <= 0 or seconds not in [30, 60]:
+                raise ValueError('Replay requires a readable recording and 30 or 60 seconds')
+            command += ['-ss', str(max(0, source_duration - seconds))]
+        command += ['-i', str(source)]
         if mode in ['shorts', 'clip']:
             seconds = float(config.get('seconds', 30))
             if not 1 <= seconds <= 180:
                 raise ValueError('Clip duration must be 1-180 seconds')
             command += ['-t', str(seconds)]
-        command += ['-vf', filters[mode], '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-movflags', '+faststart', str(destination)]
+        command += ['-vf', filters[mode], '-c:v', 'libx264', '-threads', '2', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-ar', '48000', '-movflags', '+faststart', str(destination)]
         run(command)
-        return dict(preset=preset, output=str(destination), original_preserved=True, review_required=True)
+        return dict(preset=preset, output=str(destination), original_preserved=True,
+                    source_end_s=source_duration, review_required=True)
     sys.path.insert(0, str(REPO))
     # Redirect the imported runtime's scratch root before importing media modules.
     from logiccut import common
@@ -68,6 +78,24 @@ def main(preset, output, config):
     os.environ['TEMP'] = str(work)
     os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
     from logiccut.common import ff, ffmpeg, probe
+    if preset in ['clean-cut', 'condensed']:
+        from logiccut.clean_cut import render_clean_cut
+        source = media_file(config.get('file', ''))
+        info = probe(source)
+        video = 'video' in info
+        markers = config.get('markers')
+        if config.get('markers_file'):
+            sidecar = Path(config['markers_file']).resolve(strict=True)
+            if sidecar.suffix.lower() != '.json' or not sidecar.is_relative_to((ROOT / 'target/recordings').resolve()):
+                raise ValueError('Marker sidecars must be JSON in target/recordings')
+            markers = sidecar
+        result = render_clean_cut(source, output / ('review.mp4' if video else 'review.wav'),
+                                  mode='clean' if preset == 'clean-cut' else 'condensed',
+                                  markers=markers, target_seconds=config.get('target_seconds'))
+        result.update(preset=preset, review_required=True,
+                      segments=[dict(start=a, end=b) for a, b in result['keep_ranges']])
+        (output / 'receipt.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
+        return result
     if preset == 'crispvoice':
         from logiccut import intake
         from logiccut.crispvoice import export

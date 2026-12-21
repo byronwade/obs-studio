@@ -50,6 +50,7 @@ fn main() {
             .canonicalize()
             .expect("harness root"),
     );
+    let _production_monitor = phase6.start_production_monitor();
     if std::env::args().any(|a| a == "--phase6-live") {
         if let Ok(cameras) = state.list_cameras(false) {
             if let Some(camera) = cameras["connected_cameras"].as_array().and_then(|c| {

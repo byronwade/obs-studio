@@ -479,6 +479,8 @@ optional_api! {
     fn obs_sceneitem_remove(*mut obs_sceneitem_t) -> ();
     fn obs_view_add2(*mut obs_view_t, *mut obs_video_info) -> *mut video_t;
     fn obs_get_video_info(*mut obs_video_info) -> bool;
+    fn audio_output_connect(*mut audio_t, usize, *const audio_convert_info, audio_output_callback_t, *mut c_void) -> bool;
+    fn audio_output_disconnect(*mut audio_t, usize, audio_output_callback_t, *mut c_void) -> ();
     fn obs_view_remove(*mut obs_view_t) -> ();
     fn obs_register_output_s(*const obs_output_info, usize) -> ();
     fn obs_output_begin_data_capture(*mut obs_output_t,u32) -> bool;

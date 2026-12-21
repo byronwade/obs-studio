@@ -27,14 +27,23 @@ pub fn inspect() -> Value {
     });
     json!({"path":REPO,"available":ready,"repo_health":if ready {"ready"} else {"unavailable"},"module_ready":ready,"python":python(),
         "environments":[{"name":"Runtime","available":root.join(".runtime/Scripts/python.exe").is_file()},{"name":"Python","available":root.join(".venv/Scripts/python.exe").is_file()}],
-        "presets":[{"id":"crispvoice","name":"CrispVoice · −16.0 LUFS"},{"id":"speaker-switch","name":"Multi-cam · active speaker"},{"id":"silence-trim","name":"Silence / approved filler trim"}],"outputs":"ai-harness/target/logiccut-jobs","writes_to_repo":false})
+        "presets":[{"id":"crispvoice","name":"CrispVoice · −16.0 LUFS"},{"id":"speaker-switch","name":"Multi-cam · active speaker"},{"id":"silence-trim","name":"Silence / approved filler trim"},{"id":"clean-cut","name":"Clean Cut"},{"id":"condensed","name":"Condensed"}],"outputs":"ai-harness/target/logiccut-jobs","writes_to_repo":false})
 }
 pub fn run(root: &Path, id: &str, preset: &str, config: Value) -> StudioResult<Value> {
     if uuid::Uuid::parse_str(id).is_err() {
         return Err("Invalid job identifier".into());
     }
     crate::security::validate_paths(&config, root)?;
-    if !["crispvoice", "speaker-switch", "silence-trim", "export"].contains(&preset) {
+    if ![
+        "crispvoice",
+        "speaker-switch",
+        "silence-trim",
+        "clean-cut",
+        "condensed",
+        "export",
+    ]
+    .contains(&preset)
+    {
         return Err("Unknown LogicCut preset".into());
     }
     let output = root.join("target/logiccut-jobs").join(id);
@@ -62,7 +71,7 @@ mod tests {
     fn bridge_inspection_is_read_only_and_has_requested_presets() {
         let v = inspect();
         assert_eq!(v["writes_to_repo"], false);
-        assert_eq!(v["presets"].as_array().unwrap().len(), 3);
+        assert_eq!(v["presets"].as_array().unwrap().len(), 5);
     }
     #[test]
     fn unknown_preset_does_not_create_job() {

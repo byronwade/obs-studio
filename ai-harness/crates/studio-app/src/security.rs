@@ -94,6 +94,54 @@ pub fn validate_paths(value: &Value, root: &Path) -> StudioResult<()> {
             Value::Object(o) => {
                 for (key, v) in o {
                     let k = key.to_ascii_lowercase();
+                    if matches!(
+                        k.as_str(),
+                        "mcp_bin_path" | "override_path" | "markers_file"
+                    ) {
+                        if v.is_null() {
+                            continue;
+                        }
+                        let text = v.as_str().ok_or("Invalid path value")?;
+                        if !normal_local(text) {
+                            return Err("Invalid local config path".into());
+                        }
+                        let path = Path::new(text);
+                        match k.as_str() {
+                            "mcp_bin_path" => {
+                                let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                                if !path.is_file()
+                                    || !matches!(name, "logiccut-mcp.exe" | "logiccut-mcp")
+                                {
+                                    return Err("Select the built logiccut-mcp executable".into());
+                                }
+                            }
+                            "override_path" => {
+                                if !path.starts_with(root.join("target"))
+                                    || !contained(path, &root.join("target"))
+                                    || !matches!(
+                                        path.extension().and_then(|s| s.to_str()),
+                                        Some("json" | "toml")
+                                    )
+                                {
+                                    return Err(
+                                        "Config test overrides must stay inside Studio target"
+                                            .into(),
+                                    );
+                                }
+                            }
+                            _ => {
+                                if !path.is_file()
+                                    || path.extension().and_then(|s| s.to_str()) != Some("json")
+                                    || !contained(path, &root.join("target/recordings"))
+                                {
+                                    return Err(
+                                        "Marker sidecars must be JSON in target/recordings".into(),
+                                    );
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     if k == "json_or_path" && v.is_string() {
                         return Err(
                             "Invalid path: import a collection object through the Studio interface"
@@ -103,6 +151,7 @@ pub fn validate_paths(value: &Value, root: &Path) -> StudioResult<()> {
                     let is_path = matches!(
                         k.as_str(),
                         "file"
+                            | "path"
                             | "camera"
                             | "mic"
                             | "image_path"

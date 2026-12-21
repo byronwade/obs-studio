@@ -21,6 +21,7 @@ chrono.workspace = true
 uuid.workspace = true
 base64 = "0.22"
 subtle = "2.6"
+toml_edit = "0.25"
 
 [build-dependencies]
 tauri-build = "2"

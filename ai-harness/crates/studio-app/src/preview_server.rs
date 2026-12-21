@@ -63,6 +63,9 @@ struct Shared {
     last_frame: AtomicU64,
     last_non_black: AtomicU64,
     first_frame: AtomicU64,
+    mean_luma: AtomicU64,
+    picture_signature: AtomicU64,
+    picture_changed_at: AtomicU64,
     raw_layout: [AtomicU64; 5],
     callback_us: AtomicU64,
     callback_max_us: AtomicU64,
@@ -98,6 +101,9 @@ impl Shared {
             last_frame: AtomicU64::new(0),
             last_non_black: AtomicU64::new(0),
             first_frame: AtomicU64::new(0),
+            mean_luma: AtomicU64::new(f64::NAN.to_bits()),
+            picture_signature: AtomicU64::new(0),
+            picture_changed_at: AtomicU64::new(0),
             raw_layout: std::array::from_fn(|_| AtomicU64::new(0)),
             callback_us: AtomicU64::new(0),
             callback_max_us: AtomicU64::new(0),
@@ -183,6 +189,12 @@ unsafe extern "C" fn capture(param: *mut c_void, raw: *mut ffi::video_data) {
         .first_frame
         .compare_exchange(0, now, Ordering::Relaxed, Ordering::Relaxed);
     s.last_frame.store(now, Ordering::Relaxed);
+    if let Some((luma, signature)) = ffi::video_frame_watchdog(&*raw, c.format, c.width, c.height) {
+        s.mean_luma.store(luma.to_bits(), Ordering::Relaxed);
+        if s.picture_signature.swap(signature, Ordering::Relaxed) != signature {
+            s.picture_changed_at.store(now, Ordering::Relaxed);
+        }
+    }
     let non_black = ffi::video_frame_non_black(&*raw, c.format, c.width, c.height);
     if non_black {
         s.non_black.fetch_add(1, Ordering::Relaxed);
@@ -271,6 +283,18 @@ fn health(s: &Shared, url: &str) -> Value {
     v["preview_url"] = json!(url);
     v["frame_url"] = json!(url.replace("/preview.mjpg", "/frame.jpg"));
     v["frames_rendered"] = json!(frames);
+    let luma = f64::from_bits(s.mean_luma.load(Ordering::Relaxed));
+    v["watchdog_mean_luma"] = if luma.is_finite() && last > 0 {
+        json!(luma)
+    } else {
+        Value::Null
+    };
+    let changed = s.picture_changed_at.load(Ordering::Relaxed);
+    v["watchdog_picture_frozen"] = if changed > 0 && last > 0 {
+        json!(now.saturating_sub(changed) > 1500)
+    } else {
+        Value::Null
+    };
     v["non_black_frames"] = json!(s.non_black.load(Ordering::Relaxed));
     v["fps"] = json!(if frames > 1 {
         (frames - 1) as f64 * 1000. / last.saturating_sub(first).max(1) as f64

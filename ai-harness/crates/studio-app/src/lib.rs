@@ -8,8 +8,11 @@ use logiccut_mcp::{
 use obs_bridge::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+pub mod agent_config;
 pub mod memory;
 pub mod security;
+pub mod session_studio;
+pub mod watchdog;
 use std::{
     path::PathBuf,
     sync::{mpsc, Arc, Mutex},
@@ -194,9 +197,11 @@ pub use phase6::{studio_phase6, Phase6};
 mod phase4;
 pub use benchmark::benchmark_live;
 mod preview_server;
+mod program_audio;
 pub use phase4::*;
 
 struct Inner {
+    program_audio: Option<program_audio::ProgramAudio>,
     scene_preview: Option<preview_server::ScenePreview>,
     preview_server: Option<preview_server::ProgramPreview>,
     camera_inventory: Value,
@@ -268,12 +273,13 @@ impl Inner {
         let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":input}});
         // obs_reset_video invalidates video_t. Disconnect/join first and attach
         // a new preview to the new video output after the mutation (or failure).
-        let restart_preview = self.preview_server.is_some()
+        let restart_preview = (self.preview_server.is_some() || self.program_audio.is_some())
             && matches!(
                 name,
                 "obs_configure_video" | "obs_start_recording" | "obs_import_scene_collection"
             );
         if restart_preview {
+            self.program_audio.take();
             self.scene_preview.take();
             self.preview_server.take();
         }
@@ -402,6 +408,11 @@ impl Inner {
         Ok(input)
     }
     fn preview(&mut self) -> Value {
+        if self.program_audio.is_none() {
+            if let Backend::Native(backend) = self.server.controller.backend() {
+                self.program_audio = program_audio::ProgramAudio::start(backend.library()).ok();
+            }
+        }
         let transitions = self.server.controller.list_transitions();
         let mut scene_preview = Value::Null;
         if transitions["studio_mode"] == true {
@@ -444,6 +455,7 @@ impl Inner {
             out.extend(live.clone());
         }
         preview["scene_preview"] = scene_preview;
+        preview["program_mix_db"] = json!(self.program_audio.as_ref().and_then(|m| m.db()));
         preview
     }
 }
@@ -649,6 +661,7 @@ impl StudioState {
                     })
                 });
                 let mut inner = Inner {
+                    program_audio: None,
                     preview_server: None,
                     scene_preview: None,
                     camera_inventory: json!({}),
