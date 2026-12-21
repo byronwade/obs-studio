@@ -11,6 +11,7 @@ import wave
 
 REPO = Path(r'C:\Users\bcw19\Documents\Codex\2026-12-11\i-need-a-lot-of-videos\logiccut')
 ROOT = Path(__file__).resolve().parents[1]
+TEMP_ROOT = Path(r'C:/Users/bcw19/agent-tools/phase8-20261221/worker-cache')
 sys.dont_write_bytecode = True
 
 
@@ -23,8 +24,11 @@ def run(command):
 
 
 def media_file(value):
+    text = str(value).replace('\\', '/')
+    if text.startswith('//') or '..' in text.split('/') or not Path(value).is_absolute():
+        raise ValueError('Select a normal absolute local media path')
     p = Path(value).resolve(strict=True)
-    if not p.is_file():
+    if not p.is_file() or p.suffix.lower() not in ['.wav','.mp4','.mkv','.mov','.webm','.avi','.flac','.mp3','.m4a','.aac','.ogg']:
         raise ValueError('Select an existing local media file')
     return p
 
@@ -34,6 +38,8 @@ def main(preset, output, config):
     if not output.is_relative_to(ROOT / 'target' / 'logiccut-jobs'):
         raise ValueError('Job output must stay inside ai-harness/target/logiccut-jobs')
     output.mkdir(parents=True, exist_ok=True)
+    work = TEMP_ROOT / output.name
+    work.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(ROOT).free < 9 * 1024**3:
         raise ValueError('Processing paused: keep C: above 8 GiB free')
     if preset == 'export':
@@ -57,9 +63,9 @@ def main(preset, output, config):
     sys.path.insert(0, str(REPO))
     # Redirect the imported runtime's scratch root before importing media modules.
     from logiccut import common
-    common.ROOT = output
-    os.environ['TMP'] = str(output)
-    os.environ['TEMP'] = str(output)
+    common.ROOT = work
+    os.environ['TMP'] = str(work)
+    os.environ['TEMP'] = str(work)
     os.environ['PYTHONDONTWRITEBYTECODE'] = '1'
     from logiccut.common import ff, ffmpeg, probe
     if preset == 'crispvoice':
@@ -70,7 +76,7 @@ def main(preset, output, config):
         info = intake.streams(source)
         destination = output / ('master.mp4' if 'video' in info else 'master.wav')
         result = export(dict(file=str(source), out=str(destination), audio_track=config.get('audio_track', 0),
-                             crispvoice=dict(enabled=True, required=True, cache_dir=str(output / 'crispvoice-cache'))))
+                             crispvoice=dict(enabled=True, required=True, cache_dir=str(work / 'crispvoice-cache'))))
         if 'target_lufs' in config:
             target = float(config['target_lufs'])
             if not -24 <= target <= -9:
@@ -154,7 +160,7 @@ def main(preset, output, config):
         raise ValueError('More than 300 cuts; use a shorter review excerpt')
     parts = []
     for index, segment in enumerate(intervals):
-        destination = output / f'part-{index:04}.mkv'
+        destination = work / f'part-{index:04}.mkv'
         if video:
             # Camera image is selected by mic energy, while the original main mix is retained.
             camera = cameras[segment['camera']]
@@ -168,7 +174,7 @@ def main(preset, output, config):
         parts.append(destination)
         if shutil.disk_usage(ROOT).free < 8.5 * 1024**3:
             raise ValueError('Job stopped to preserve 8 GiB free space; partial review segments retained')
-    manifest = output / 'parts.txt'
+    manifest = work / 'parts.txt'
     manifest.write_text('\n'.join("file '" + p.as_posix().replace("'", "'\\''") + "'" for p in parts), encoding='utf-8')
     destination = output / ('review.mkv' if video else 'review.wav')
     ff('-f', 'concat', '-safe', 0, '-i', manifest, '-c', 'copy', destination)

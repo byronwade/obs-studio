@@ -74,6 +74,7 @@ fn main() {
             }
         }
     }
+    memory::optimize_startup();
     if std::env::args().any(|a| a == "--serve-ui") {
         control_server::serve(phase6).expect("control server");
         return;
@@ -92,6 +93,11 @@ fn main() {
             if std::env::args().any(|a| a == "--verify-ui") {
                 app.get_webview_window("main").unwrap().hide()?;
             }
+            let ai_handle = app.handle().clone();
+            app.state::<Phase6>()
+                .set_ai_progress(std::sync::Arc::new(move |event| {
+                    let _ = ai_handle.emit("studio-ai", event);
+                }));
             let handle = app.handle().clone();
             app.state::<StudioState>()
                 .set_tool_events(move |card| {

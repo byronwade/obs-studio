@@ -96,6 +96,10 @@ impl Mjpeg {
             .strip_prefix("http://")
             .and_then(|s| s.split('/').next())
             .ok_or("Invalid preview URL")?;
+        let token = url
+            .split_once("?token=")
+            .map(|(_, s)| s.split('&').next().unwrap_or(""))
+            .unwrap_or("");
         let mut socket = TcpStream::connect(addr).map_err(|e| e.to_string())?;
         socket.set_nodelay(true).map_err(|e| e.to_string())?;
         socket
@@ -103,7 +107,7 @@ impl Mjpeg {
             .map_err(|e| e.to_string())?;
         write!(
             socket,
-            "GET /preview.mjpg HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n"
+            "GET /preview.mjpg HTTP/1.1\r\nHost: {addr}\r\nX-Studio-Token: {token}\r\nConnection: close\r\n\r\n"
         )
         .map_err(|e| e.to_string())?;
         let mut s = Self {

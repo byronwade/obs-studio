@@ -87,6 +87,11 @@ fn actual_logiccut_silence_preset_executes_to_new_output() {
         .canonicalize()
         .unwrap();
     let id = uuid::Uuid::new_v4().to_string();
+    let root = std::path::PathBuf::from(
+        root.to_string_lossy()
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&root.to_string_lossy()),
+    );
     let fixture = root.join("target").join(format!("phase6-{id}.wav"));
     let rate = 16000u32;
     let samples = (0..rate * 3)

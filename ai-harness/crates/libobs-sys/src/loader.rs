@@ -351,32 +351,11 @@ impl Drop for ObsSession {
 unsafe extern "C" fn stderr_log(
     level: i32,
     message: *const c_char,
-    args: va_list,
+    _args: va_list,
     _param: *mut c_void,
 ) {
     use std::io::Write;
     if !message.is_null() {
-        #[cfg(windows)]
-        if std::env::var("LOGICCUT_OBS_LOG").as_deref() == Ok("1") {
-            let mut buffer = [0u8; 8192];
-            if let Ok(crt) = Library::new("msvcrt.dll") {
-                type Format =
-                    unsafe extern "C" fn(*mut c_char, usize, *const c_char, va_list) -> i32;
-                if let Ok(format) = crt.get::<Format>(b"_vsnprintf\0") {
-                    format(buffer.as_mut_ptr().cast(), buffer.len() - 1, message, args);
-                }
-            }
-            let end = buffer
-                .iter()
-                .position(|b| *b == 0)
-                .unwrap_or(buffer.len() - 1);
-            let _ = writeln!(
-                std::io::stderr().lock(),
-                "[libobs:{level}] {}",
-                String::from_utf8_lossy(&buffer[..end])
-            );
-            return;
-        }
         let _ = writeln!(
             std::io::stderr().lock(),
             "[libobs:{level}] native event (details suppressed)"
@@ -473,6 +452,14 @@ optional_api! {
 
     fn obs_source_get_ref(*mut obs_source_t) -> *mut obs_source_t;
     fn obs_get_source_by_name(*const c_char) -> *mut obs_source_t;
+    fn obs_get_output_source(u32) -> *mut obs_source_t;
+    fn obs_source_get_name(*const obs_source_t) -> *const c_char;
+    fn obs_transition_get_active_source(*mut obs_source_t) -> *mut obs_source_t;
+    fn obs_source_get_volume(*const obs_source_t) -> f32;
+    fn obs_source_muted(*const obs_source_t) -> bool;
+    fn obs_source_get_audio_mixers(*const obs_source_t) -> u32;
+    fn obs_source_enabled(*const obs_source_t) -> bool;
+    fn obs_data_get_json(*mut obs_data_t) -> *const c_char;
     fn obs_load_sources(*mut obs_data_array_t, obs_load_source_cb, *mut c_void) -> ();
     fn obs_data_get_array(*mut obs_data_t, *const c_char) -> *mut obs_data_array_t;
     fn obs_data_array_release(*mut obs_data_array_t) -> ();
@@ -488,7 +475,10 @@ optional_api! {
     fn obs_view_create() -> *mut obs_view_t;
     fn obs_view_destroy(*mut obs_view_t) -> ();
     fn obs_view_set_source(*mut obs_view_t,u32,*mut obs_source_t) -> ();
-    fn obs_view_add(*mut obs_view_t) -> *mut video_t;
+    fn obs_scene_create_private(*const c_char) -> *mut obs_scene_t;
+    fn obs_sceneitem_remove(*mut obs_sceneitem_t) -> ();
+    fn obs_view_add2(*mut obs_view_t, *mut obs_video_info) -> *mut video_t;
+    fn obs_get_video_info(*mut obs_video_info) -> bool;
     fn obs_view_remove(*mut obs_view_t) -> ();
     fn obs_register_output_s(*const obs_output_info, usize) -> ();
     fn obs_output_begin_data_capture(*mut obs_output_t,u32) -> bool;

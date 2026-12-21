@@ -7,7 +7,7 @@ use std::{
 };
 pub const REPO: &str = r"C:\Users\bcw19\Documents\Codex\2026-12-11\i-need-a-lot-of-videos\logiccut";
 pub fn python() -> PathBuf {
-    [".venv/Scripts/python.exe", ".audio-env/Scripts/python.exe"]
+    [".runtime/Scripts/python.exe", ".venv/Scripts/python.exe"]
         .iter()
         .map(|p| Path::new(REPO).join(p))
         .find(|p| p.is_file())
@@ -15,30 +15,25 @@ pub fn python() -> PathBuf {
 }
 pub fn inspect() -> Value {
     let root = Path::new(REPO);
-    let mut command = Command::new("git");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    let health = command
-        .args(["-C", REPO, "status", "--porcelain", "--untracked-files=no"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| {
-            if o.stdout.is_empty() {
-                "clean"
-            } else {
-                "modified"
-            }
-        })
-        .unwrap_or("unavailable");
-    json!({"path":REPO,"available":root.join("lc.py").is_file(),"repo_health":health,"python":python(),
-        "environments":[{"name":"Audio","available":root.join(".audio-env/Scripts/python.exe").is_file()},{"name":"Python","available":root.join(".venv/Scripts/python.exe").is_file()}],
+    // Installation health is unrelated to Git. Probe imports without bytecode,
+    // subprocess writes, or loading model weights into the Studio process.
+    static READY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let ready = *READY.get_or_init(|| {
+        if !root.join("lc.py").is_file() || !python().is_file() { return false; }
+        let mut command = Command::new(python());
+        command.args(["-B", "-c", "import importlib.util,sys;sys.path.insert(0,sys.argv[1]);assert all(importlib.util.find_spec(m) for m in ['logiccut','numpy','scipy']);print('ready')", REPO])
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        bounded_process(command, String::new(), Duration::from_secs(8)).is_ok_and(|s| s.trim() == "ready")
+    });
+    json!({"path":REPO,"available":ready,"repo_health":if ready {"ready"} else {"unavailable"},"module_ready":ready,"python":python(),
+        "environments":[{"name":"Runtime","available":root.join(".runtime/Scripts/python.exe").is_file()},{"name":"Python","available":root.join(".venv/Scripts/python.exe").is_file()}],
         "presets":[{"id":"crispvoice","name":"CrispVoice · −16.0 LUFS"},{"id":"speaker-switch","name":"Multi-cam · active speaker"},{"id":"silence-trim","name":"Silence / approved filler trim"}],"outputs":"ai-harness/target/logiccut-jobs","writes_to_repo":false})
 }
 pub fn run(root: &Path, id: &str, preset: &str, config: Value) -> StudioResult<Value> {
+    if uuid::Uuid::parse_str(id).is_err() {
+        return Err("Invalid job identifier".into());
+    }
+    crate::security::validate_paths(&config, root)?;
     if !["crispvoice", "speaker-switch", "silence-trim", "export"].contains(&preset) {
         return Err("Unknown LogicCut preset".into());
     }

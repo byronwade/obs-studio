@@ -29,6 +29,7 @@ pub struct Phase6 {
     pub root: PathBuf,
     data: Arc<Mutex<Data>>,
     ai_busy: Arc<std::sync::atomic::AtomicBool>,
+    progress: Arc<Mutex<Option<ai_chat::Progress>>>,
 }
 impl Phase6 {
     pub fn new(studio: StudioState, root: PathBuf) -> Self {
@@ -86,14 +87,23 @@ impl Phase6 {
                 proposal: Value::Null,
             })),
             ai_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            progress: Arc::new(Mutex::new(None)),
         }
     }
+    pub fn set_ai_progress(&self, progress: ai_chat::Progress) {
+        *self.progress.lock().unwrap() = Some(progress);
+    }
     pub fn request(&self, op: &str, args: Value) -> StudioResult<Value> {
+        crate::security::validate_paths(&args, &self.root)?;
         match op {
             "bootstrap" => Ok(
                 json!({"studio":self.studio.bootstrap()?,"settings":self.data.lock().unwrap().settings,"subscription":ai_chat::subscription(&ai_chat::auth_path()),"destinations":self.destinations(),"logiccut":logiccut_bridge::inspect(),"catalog":self.studio.tool_catalog()?}),
             ),
             "preview" => self.studio.live_preview_frame(),
+            "memory_profile" => Ok(crate::memory::profile()),
+            "native_state" => self
+                .studio
+                .native_gateway("phase8_native_state".into(), args),
             "microphones" => self
                 .studio
                 .native_gateway("phase4_list_microphones".into(), json!({})),
@@ -123,27 +133,28 @@ impl Phase6 {
                 Ok(args)
             }
             "subscription" => Ok(ai_chat::subscription(&ai_chat::auth_path())),
+            "subscription_probe" => ai_chat::account_probe(),
             "auth" => {
                 let action = args["action"].as_str().ok_or("Missing auth action")?;
-                let mut c = ai_chat::codex_command();
-                if action == "login" {
-                    c.arg("login")
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null());
-                    let mut child = c.spawn().map_err(|_| "Could not launch Codex login")?;
-                    std::thread::spawn(move || {
-                        let _ = child.wait();
-                    });
-                    Ok(
-                        json!({"status":"Sign-in opened in your browser. Refresh account status after signing in."}),
-                    )
-                } else if action == "logout" {
-                    c.arg("logout");
-                    ai_chat::bounded_process(c, String::new(), std::time::Duration::from_secs(15))?;
-                    Ok(ai_chat::subscription(&ai_chat::auth_path()))
-                } else {
-                    Err("Unknown auth action".into())
+                match action {
+                    "login" => ai_chat::login_start(true),
+                    "login_start" => ai_chat::login_start(false),
+                    "cancel_login" => {
+                        ai_chat::cancel_login();
+                        Ok(json!({"cancelled":true}))
+                    }
+                    "logout" => {
+                        ai_chat::cancel_login();
+                        let mut c = ai_chat::codex_command()?;
+                        c.arg("logout");
+                        ai_chat::bounded_process(
+                            c,
+                            String::new(),
+                            std::time::Duration::from_secs(15),
+                        )?;
+                        Ok(ai_chat::subscription(&ai_chat::auth_path()))
+                    }
+                    _ => Err("Unknown auth action".into()),
                 }
             }
             "tool" => self.tool(
@@ -321,7 +332,7 @@ impl Phase6 {
                 d.keys.insert(id.clone(), protect(&key)?);
             }
             let key_present = d.keys.contains_key(&id);
-            d.destinations.insert(id.clone(),json!({"id":id,"name":name,"server_url":url,"enabled":args["enabled"].as_bool().unwrap_or(true),"key_present":key_present,"stream_key":"••••••••"}));
+            d.destinations.insert(id.clone(),json!({"id":id,"name":name,"server_url":url,"enabled":args["enabled"].as_bool().unwrap_or(true),"key_present":key_present,"stream_key":"********"}));
         }
         self.save_vault()?;
         Ok(self.destinations())
@@ -418,6 +429,7 @@ impl Phase6 {
         Ok(json!({"id":id,"status":"queued"}))
     }
     pub fn tool(&self, name: &str, args: Value) -> StudioResult<Value> {
+        crate::security::validate_paths(&args, &self.root)?;
         let mut args = args;
         if matches!(
             name,
@@ -436,10 +448,23 @@ impl Phase6 {
             }
         }
         match name {
+            "studio_propose_edit" => self.phase7("proposal", args),
+            "studio_apply_edit" => self.phase7("proposal_apply", args),
+            "studio_grade" => self.phase7("grade", args),
             "obs_list_scenes" => self.studio.list_scenes(),
-            "obs_select_scene" => self
-                .studio
-                .select_scene(args["name"].as_str().ok_or("Scene name required")?.into()),
+            "obs_select_scene" => {
+                let name = args["name"]
+                    .as_str()
+                    .or(args["scene_id"].as_str())
+                    .ok_or("Scene name or identifier required")?;
+                let boot = self.studio.bootstrap()?;
+                let scene = boot
+                    .scenes
+                    .iter()
+                    .find(|s| s.name == name || s.id == name)
+                    .ok_or("Scene unavailable")?;
+                self.studio.select_scene(scene.name.clone())
+            }
             "obs_create_scene" => self
                 .studio
                 .create_scene(args["name"].as_str().ok_or("Scene name required")?.into()),
@@ -456,7 +481,9 @@ impl Phase6 {
                 None,
             ),
             "obs_stop_recording" => self.studio.stop_recording(Some(false)),
-            "obs_list_cameras" => self.studio.list_cameras(false),
+            "obs_list_cameras" => self
+                .studio
+                .list_cameras(args["refresh"].as_bool().unwrap_or(false)),
             "obs_select_camera" => self.studio.select_camera(
                 args["device_id"]
                     .as_str()
@@ -490,6 +517,15 @@ impl Phase6 {
         }
     }
     fn chat(&self, args: Value) -> StudioResult<Value> {
+        let progress = self
+            .progress
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| Arc::new(|_| {}));
+        self.chat_stream(args, progress)
+    }
+    pub fn chat_stream(&self, args: Value, progress: ai_chat::Progress) -> StudioResult<Value> {
         use std::sync::atomic::Ordering;
         if self.ai_busy.swap(true, Ordering::AcqRel) {
             return Err("An AI turn is already running".into());
@@ -505,14 +541,26 @@ impl Phase6 {
             .as_str()
             .filter(|s| !s.trim().is_empty() && s.len() <= 16_000)
             .ok_or("Enter a prompt under 16000 characters")?;
+        progress(json!({"type":"progress","stage":"accepted"}));
         let plan = if let Some(plan) = direct_plan(prompt) {
             plan
         } else {
-            ai_chat::plan_turn(
+            let mut catalog = self.studio.tool_catalog()?;
+            catalog.as_array_mut().ok_or("Invalid tool catalog")?.extend([
+                json!({"name":"studio_apply_edit","inputSchema":{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}}),
+                json!({"name":"studio_propose_edit","inputSchema":{"type":"object","properties":{"preset":{"enum":["silence-trim","crispvoice","speaker-switch"]},"config":{"type":"object","properties":{"file":{"type":"string"}}}},"required":["preset","config"]}}),
+                json!({"name":"studio_grade","inputSchema":{"type":"object","properties":{"scene":{"type":"string"},"source":{"type":"string"},"exposure":{"type":"number"},"contrast":{"type":"number"},"temperature":{"type":"number"},"tint":{"type":"number"},"saturation":{"type":"number"},"look":{"enum":["neutral","warm","cool"]}},"required":["scene","source","exposure","contrast","temperature","tint","saturation"]}})
+            ]);
+            // Release the proposal mutex before waiting for the provider so UI
+            // polling, review and status requests stay responsive during turns.
+            let proposal = self.data.lock().unwrap().proposal.clone();
+            let context = json!({"studio":self.studio.bootstrap()?,"proposal":proposal,"selection":args.get("context").cloned().unwrap_or(Value::Null)});
+            ai_chat::plan_turn_stream(
                 args["model"].as_str().unwrap_or("gpt-6.1-sol"),
                 prompt,
-                self.studio.tool_catalog()?,
-                json!({"studio":self.studio.bootstrap()?,"selection":args.get("context").cloned().unwrap_or(Value::Null)}),
+                catalog,
+                context,
+                progress.clone(),
             )?
         };
         let calls = plan["calls"].as_array().ok_or("Invalid AI plan")?;
@@ -534,6 +582,7 @@ impl Phase6 {
                 }
                 d.events.push(running.clone());
             }
+            progress(json!({"type":"tool_progress","card":running}));
             let start = std::time::Instant::now();
             let result = self.tool(tool, input);
             let mut card = running;
@@ -549,6 +598,7 @@ impl Phase6 {
                     *v = card.clone();
                 }
             }
+            progress(json!({"type":"tool_progress","card":card}));
             cards.push(card);
         }
         Ok(
@@ -717,9 +767,13 @@ pub async fn studio_phase6(
     args: Option<Value>,
 ) -> StudioResult<Value> {
     let state = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || state.request(&op, args.unwrap_or(json!({}))))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        state
+            .request(&op, args.unwrap_or(json!({})))
+            .map(obs_bridge::redact)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[cfg(test)]
 mod tests {

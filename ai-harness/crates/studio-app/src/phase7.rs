@@ -233,6 +233,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let studio = StudioState::mock().unwrap();
         let s = Phase6::new(studio.clone(), d.path().into());
+        let media = d.path().join("recording.wav");
+        std::fs::write(&media, []).unwrap();
         assert!(s
             .request(
                 "proposal",
@@ -242,7 +244,7 @@ mod tests {
         let p = s
             .request(
                 "proposal",
-                json!({"preset":"silence-trim","config":{"file":"C:/recording.wav"}}),
+                json!({"preset":"silence-trim","config":{"file":media}}),
             )
             .unwrap();
         assert!(s.request("proposal_apply", json!({"id":p["id"]})).is_err());

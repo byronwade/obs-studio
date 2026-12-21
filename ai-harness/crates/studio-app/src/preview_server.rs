@@ -70,10 +70,12 @@ struct Shared {
     origin: Instant,
     width: usize,
     height: usize,
+    token: String,
 }
 impl Shared {
     fn new(metadata: Value, width: usize, height: usize) -> Self {
         Self {
+            token: uuid::Uuid::new_v4().to_string(),
             staging: Mutex::new(Staging {
                 rgb: vec![0; width * height * 3],
                 raw_seq: 0,
@@ -211,7 +213,8 @@ unsafe extern "C" fn capture(param: *mut c_void, raw: *mut ffi::video_data) {
 }
 fn encode(s: Arc<Shared>) {
     let mut rgb = vec![0; s.width * s.height * 3];
-    let mut scratch = Vec::with_capacity(s.width * s.height * 3);
+    // JPEG is typically 40-120 KiB, not a full uncompressed RGB frame.
+    let mut scratch = Vec::with_capacity(128 * 1024);
     let mut previous = 0;
     loop {
         let mut slot = s.staging.lock().unwrap_or_else(|p| p.into_inner());
@@ -248,8 +251,7 @@ fn encode(s: Arc<Shared>) {
         // Publish an immutable snapshot. Reclaim its buffer when no HTTP worker
         // holds it; otherwise the scratch fallback remains bounded by six clients.
         let old = std::mem::replace(&mut f.jpeg, Arc::new(std::mem::take(&mut scratch)));
-        scratch =
-            Arc::try_unwrap(old).unwrap_or_else(|_| Vec::with_capacity(s.width * s.height * 3));
+        scratch = Arc::try_unwrap(old).unwrap_or_else(|_| Vec::with_capacity(128 * 1024));
         f.non_black = non_black;
         f.jpeg_seq = f.jpeg_seq.wrapping_add(1);
         s.jpeg_ready.notify_all();
@@ -348,6 +350,41 @@ fn serve(stream: TcpStream, s: Arc<Shared>, url: String) {
         return;
     }
     let request = String::from_utf8_lossy(&request[..n]);
+    let port = stream.local_addr().map(|a| a.port()).unwrap_or(0);
+    if let Err(status) = crate::security::validate_headers(&request, port, true) {
+        let reason = if status == 413 {
+            "Payload Too Large"
+        } else if status == 400 {
+            "Bad Request"
+        } else {
+            "Forbidden"
+        };
+        let _ = write!(
+            stream,
+            "HTTP/1.1 {status} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
+    let supplied = crate::security::header(&request, "x-studio-token")
+        .ok()
+        .flatten()
+        .or_else(|| {
+            request
+                .lines()
+                .next()?
+                .split_whitespace()
+                .nth(1)?
+                .split_once('?')?
+                .1
+                .split('&')
+                .find_map(|s| s.strip_prefix("token="))
+        });
+    if !supplied.is_some_and(|v| crate::security::token_equal(v, &s.token)) {
+        let _ = stream.write_all(
+            b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        return;
+    }
     let mut parts = request.split_whitespace();
     let method = parts.next().unwrap_or_default();
     let path = parts
@@ -356,7 +393,7 @@ fn serve(stream: TcpStream, s: Arc<Shared>, url: String) {
         .split('?')
         .next()
         .unwrap_or_default();
-    let headers="Cache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nX-Content-Type-Options: nosniff\r\n";
+    let headers="Cache-Control: no-store\r\nCross-Origin-Resource-Policy: cross-origin\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n";
     if method == "GET" && path == "/health" {
         let body = health(&s, &url).to_string();
         let _=write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
@@ -480,10 +517,6 @@ pub struct PreviewServer {
     pub url: String,
 }
 impl PreviewServer {
-    pub fn start(lib: Arc<ffi::ObsLibrary>, metadata: Value) -> Result<Self, String> {
-        let video = unsafe { (lib.obs_get_video)() };
-        Self::start_video(lib, metadata, video, true)
-    }
     fn start_video(
         lib: Arc<ffi::ObsLibrary>,
         metadata: Value,
@@ -554,6 +587,7 @@ impl PreviewServer {
         metadata["raw_width"] = json!(w);
         metadata["raw_height"] = json!(h);
         let shared = Arc::new(Shared::new(metadata, dw, dh));
+        let url = format!("{url}?token={}", shared.token);
         let mut server = Self {
             lib,
             video,
@@ -637,6 +671,64 @@ impl PreviewServer {
     }
 }
 
+pub struct ProgramPreview {
+    inner: ScenePreview,
+    source: usize,
+}
+impl ProgramPreview {
+    pub fn start(lib: Arc<ffi::ObsLibrary>, metadata: Value) -> Result<Self, String> {
+        let get = lib
+            .optional
+            .obs_get_output_source
+            .ok_or("Program source unavailable")?;
+        let source = unsafe { get(0) };
+        if source.is_null() {
+            return Err("Program source unavailable".into());
+        }
+        let name = unsafe {
+            std::ffi::CStr::from_ptr((lib
+                .optional
+                .obs_source_get_name
+                .ok_or("Program name unavailable")?)(source))
+        }
+        .to_string_lossy()
+        .into_owned();
+        unsafe { (lib.obs_source_release)(source) };
+        let inner = ScenePreview::start(lib, &name)?;
+        let mut program = Self { inner, source: 0 };
+        program.update(metadata);
+        program.sync_output()?;
+        Ok(program)
+    }
+    pub fn sync_output(&mut self) -> Result<(), String> {
+        let lib = self.inner.lib.clone();
+        let source = unsafe {
+            (lib.optional
+                .obs_get_output_source
+                .ok_or("Program source unavailable")?)(0)
+        };
+        if source.is_null() {
+            return Err("Program source unavailable".into());
+        }
+        if source as usize != self.source {
+            self.inner.select_source(source)?;
+            self.source = source as usize;
+            self.reset_camera();
+        }
+        unsafe { (lib.obs_source_release)(source) };
+        Ok(())
+    }
+}
+impl std::ops::Deref for ProgramPreview {
+    type Target = PreviewServer;
+    fn deref(&self) -> &Self::Target {
+        self.inner
+            .server
+            .as_ref()
+            .expect("Initialized Program view")
+    }
+}
+
 /// An independent OBS view, retained and destroyed on the OBS owner thread.
 pub struct ScenePreview {
     activation: *mut ffi::obs_output_t,
@@ -645,6 +737,9 @@ pub struct ScenePreview {
     view: *mut ffi::obs_view_t,
     name: String,
     added: bool,
+    scaled_scene: *mut ffi::obs_scene_t,
+    scaled_item: *mut ffi::obs_sceneitem_t,
+    scale: [f32; 2],
 }
 impl ScenePreview {
     pub fn start(lib: Arc<ffi::ObsLibrary>, name: &str) -> Result<Self, String> {
@@ -665,17 +760,46 @@ impl ScenePreview {
             lib,
             name: String::new(),
             added: false,
+            scaled_scene: std::ptr::null_mut(),
+            scaled_item: std::ptr::null_mut(),
+            scale: [1., 1.],
         };
         if preview.view.is_null() {
             return Err("OBS preview view allocation failed".into());
         }
+        // Scale on the GPU before readback. The recording canvas and output
+        // remain full resolution; only monitor views use this bounded mix.
+        let mut info: ffi::obs_video_info = unsafe { std::mem::zeroed() };
+        if !unsafe {
+            (preview
+                .lib
+                .optional
+                .obs_get_video_info
+                .ok_or("Video configuration unavailable")?)(&mut info)
+        } {
+            return Err("Video configuration unavailable".into());
+        }
+        let scale = (info.base_width as usize)
+            .div_ceil(PW)
+            .max((info.base_height as usize).div_ceil(PH))
+            .max(1) as u32;
+        let width = (info.base_width / scale).max(2) & !1;
+        let height = (info.base_height / scale).max(2) & !1;
+        preview.scale = [
+            width as f32 / info.base_width as f32,
+            height as f32 / info.base_height as f32,
+        ];
+        info.base_width = width;
+        info.base_height = height;
+        info.output_width = width;
+        info.output_height = height;
         preview.select(name)?;
         let video = unsafe {
             (preview
                 .lib
                 .optional
-                .obs_view_add
-                .ok_or("OBS view output unavailable")?)(preview.view)
+                .obs_view_add2
+                .ok_or("Scaled OBS views unavailable")?)(preview.view, &mut info)
         };
         if video.is_null() {
             return Err("OBS preview video unavailable".into());
@@ -726,23 +850,66 @@ impl ScenePreview {
             .optional
             .obs_get_source_by_name
             .ok_or("OBS scene lookup unavailable")?;
-        let set = self
-            .lib
-            .optional
-            .obs_view_set_source
-            .ok_or("OBS view selection unavailable")?;
         let name_c = std::ffi::CString::new(name).map_err(|_| "Invalid preview scene")?;
         let source = unsafe { get(name_c.as_ptr()) };
         if source.is_null() {
             return Err("Preview scene is unavailable".into());
         }
+        let result = self.select_source(source);
         unsafe {
-            set(self.view, 0, source);
             (self.lib.obs_source_release)(source);
         }
+        result?;
         self.name = name.into();
         if let Some(server) = &self.server {
             server.reset_camera();
+        }
+        Ok(())
+    }
+    fn select_source(&mut self, source: *mut ffi::obs_source_t) -> Result<(), String> {
+        let create = self
+            .lib
+            .optional
+            .obs_scene_create_private
+            .ok_or("Private preview scenes unavailable")?;
+        let remove = self
+            .lib
+            .optional
+            .obs_sceneitem_remove
+            .ok_or("Preview item cleanup unavailable")?;
+        let set = self
+            .lib
+            .optional
+            .obs_view_set_source
+            .ok_or("Preview selection unavailable")?;
+        unsafe {
+            if self.scaled_scene.is_null() {
+                self.scaled_scene = create(c"LogicCut monitor canvas".as_ptr());
+            }
+            if self.scaled_scene.is_null() {
+                return Err("Monitor canvas allocation failed".into());
+            }
+            if !self.scaled_item.is_null() {
+                remove(self.scaled_item);
+                self.scaled_item = std::ptr::null_mut();
+            }
+            let item = (self.lib.obs_scene_add)(self.scaled_scene, source);
+            if item.is_null() {
+                return Err("Monitor source unavailable".into());
+            }
+            self.scaled_item = item;
+            let mut scale: ffi::vec2 = std::mem::zeroed();
+            std::ptr::copy_nonoverlapping(
+                self.scale.as_ptr(),
+                (&mut scale as *mut ffi::vec2).cast::<f32>(),
+                2,
+            );
+            (self.lib.obs_sceneitem_set_scale)(item, &scale);
+            set(
+                self.view,
+                0,
+                (self.lib.obs_scene_get_source)(self.scaled_scene),
+            );
         }
         Ok(())
     }
@@ -775,6 +942,10 @@ impl Drop for ScenePreview {
                 if let Some(destroy) = self.lib.optional.obs_view_destroy {
                     destroy(self.view);
                 }
+            }
+            if !self.scaled_scene.is_null() {
+                (self.lib.obs_scene_release)(self.scaled_scene);
+                (self.lib.obs_wait_for_destroy_queue)();
             }
         }
     }
@@ -1000,12 +1171,18 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let addr = listener.local_addr().unwrap();
             let shared = s.clone();
+            let token = s.token.clone();
             let w = thread::spawn(move || {
                 let (stream, _) = listener.accept().unwrap();
                 serve(stream, shared, "http://localhost/preview.mjpg".into());
             });
             let mut client = TcpStream::connect(addr).unwrap();
-            write!(client, "GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+            write!(
+                client,
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Studio-Token: {token}\r\n\r\n",
+                addr.port()
+            )
+            .unwrap();
             let mut response = vec![];
             client.read_to_end(&mut response).unwrap();
             w.join().unwrap();
@@ -1028,8 +1205,13 @@ mod tests {
         for _ in 0..MAX_HTTP_CLIENTS {
             let mut c = TcpStream::connect(addr).unwrap();
             c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-            c.write_all(b"GET /preview.mjpg HTTP/1.1\r\nHost: localhost\r\n\r\n")
-                .unwrap();
+            write!(
+                c,
+                "GET /preview.mjpg HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Studio-Token: {}\r\n\r\n",
+                addr.port(),
+                s.token
+            )
+            .unwrap();
             let mut b = [0; 17];
             c.read_exact(&mut b).unwrap();
             assert_eq!(&b, b"HTTP/1.1 200 OK\r\n");
@@ -1062,9 +1244,13 @@ mod tests {
         viewer
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
-        viewer
-            .write_all(b"GET /preview.mjpg HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .unwrap();
+        write!(
+            viewer,
+            "GET /preview.mjpg HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Studio-Token: {}\r\n\r\n",
+            address.port(),
+            s.token
+        )
+        .unwrap();
         let mut header = [0; 17];
         viewer.read_exact(&mut header).unwrap();
         drop(viewer);

@@ -140,6 +140,45 @@ pub(super) fn read_camera_defaults() -> Value {
 
 pub(super) fn seed_live(c: &mut ObsController<Backend>, defaults: &Value) -> StudioResult<()> {
     let scene = c.create_scene("Program").map_err(|e| e.to_string())?;
+    // Prefer the connected webcam while the phone is offline. Keep the phone
+    // runtime deferred until it is selected; an online phone retains priority.
+    let phone = defaults["droidcam"]["wifi_ip"]
+        .as_str()
+        .zip(defaults["droidcam"]["app_port"].as_u64())
+        .and_then(|(ip, port)| format!("{ip}:{port}").parse::<SocketAddr>().ok());
+    if std::env::args().any(|a| a == "--phase6-live") || !phone.as_ref().is_some_and(tcp_reachable)
+    {
+        let cameras = c
+            .backend_mut()
+            .feature("phase4_list_cameras", &json!({}))
+            .map_err(|e| e.to_string())?;
+        if let Some(camera) = cameras["connected_cameras"].as_array().and_then(|v| {
+            v.iter().find(|v| {
+                v["name"]
+                    .as_str()
+                    .is_some_and(|s| s.to_lowercase().contains("c922"))
+            })
+        }) {
+            let mut settings = defaults["directshow"].clone();
+            if !settings.is_object() {
+                settings = json!({});
+            }
+            settings["video_device_id"] = camera["device_id"].clone();
+            settings["deactivate_when_not_showing"] = json!(true);
+            settings["studio_index"] = json!(0);
+            let item = c
+                .add_source(
+                    &scene.id,
+                    camera["name"].as_str().unwrap_or("C922"),
+                    SourceKind::CameraDshow,
+                    settings,
+                )
+                .map_err(|e| e.to_string())?;
+            fit_camera(c, &scene.id, &item, true)?;
+            c.select_scene(&scene.id).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+    }
     let item = c
         .add_source(
             &scene.id,
@@ -270,7 +309,7 @@ impl Inner {
         let source = self.server.controller.list_scenes()[0].items[0]
             .source
             .clone();
-        self.active_camera = json!({"device_id":"droidcam_obs","name":DROID_NAME,"source_id":source.id,"kind":"droidcam_obs"});
+        self.active_camera = json!({"device_id":if source.kind==SourceKind::DroidCam {json!("droidcam_obs")}else{source.settings["video_device_id"].clone()},"name":source.name,"source_id":source.id,"kind":source.kind.obs_id()});
         let lib = match self.server.controller.backend() {
             Backend::Native(b) => b.library(),
             _ => return Err("Native OBS required".into()),
@@ -284,7 +323,7 @@ impl Inner {
             retry_delay: Duration::from_secs(3),
         });
         self.refresh_reachability(true);
-        self.preview_server = Some(preview_server::PreviewServer::start(
+        self.preview_server = Some(preview_server::ProgramPreview::start(
             lib,
             self.live_status(),
         )?);
@@ -552,7 +591,7 @@ impl Inner {
             .server
             .controller
             .backend_mut()
-            .feature("phase4_list_cameras", &json!({}))
+            .feature("phase4_list_cameras", &json!({"refresh":refresh}))
             .map_err(|e| e.to_string())?;
         if let Some(p) = &self.preview_server {
             p.update(self.live_status());
@@ -807,6 +846,7 @@ impl StudioState {
         self.execute(move |i| i.connect_droidcam(ip, port, mode, activate, usb_device))
     }
     pub fn shutdown(&self) -> StudioResult<()> {
+        crate::ai_chat::cancel_login();
         let owner = self.owner.lock().map_err(|e| e.to_string())?.take();
         let Some(owner) = owner else {
             return Ok(());
@@ -861,9 +901,13 @@ fn get(url: &str, path: &str) -> StudioResult<Vec<u8>> {
     let mut s = TcpStream::connect(address).map_err(|e| e.to_string())?;
     s.set_read_timeout(Some(Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
+    let token = url
+        .split_once("?token=")
+        .map(|(_, s)| s.split('&').next().unwrap_or(""))
+        .unwrap_or("");
     write!(
         s,
-        "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nX-Studio-Token: {token}\r\nConnection: close\r\n\r\n"
     )
     .map_err(|e| e.to_string())?;
     let mut buf = vec![];

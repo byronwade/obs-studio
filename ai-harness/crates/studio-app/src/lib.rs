@@ -8,6 +8,8 @@ use logiccut_mcp::{
 use obs_bridge::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+pub mod memory;
+pub mod security;
 use std::{
     path::PathBuf,
     sync::{mpsc, Arc, Mutex},
@@ -196,7 +198,7 @@ pub use phase4::*;
 
 struct Inner {
     scene_preview: Option<preview_server::ScenePreview>,
-    preview_server: Option<preview_server::PreviewServer>,
+    preview_server: Option<preview_server::ProgramPreview>,
     camera_inventory: Value,
     camera_defaults: Value,
     active_camera: Value,
@@ -267,7 +269,10 @@ impl Inner {
         // obs_reset_video invalidates video_t. Disconnect/join first and attach
         // a new preview to the new video output after the mutation (or failure).
         let restart_preview = self.preview_server.is_some()
-            && matches!(name, "obs_configure_video" | "obs_start_recording");
+            && matches!(
+                name,
+                "obs_configure_video" | "obs_start_recording" | "obs_import_scene_collection"
+            );
         if restart_preview {
             self.scene_preview.take();
             self.preview_server.take();
@@ -279,7 +284,7 @@ impl Inner {
             .unwrap_or_else(|| json!({"error":{"message":"MCP returned no valid response"}}));
         if restart_preview {
             if let Backend::Native(b) = self.server.controller.backend() {
-                match preview_server::PreviewServer::start(b.library(), self.live_status()) {
+                match preview_server::ProgramPreview::start(b.library(), self.live_status()) {
                     Ok(preview) => self.preview_server = Some(preview),
                     Err(error) => {
                         response =
@@ -667,6 +672,9 @@ impl StudioState {
                 }
                 let _ = ready_tx.send(Ok(()));
                 loop {
+                    if let Some(preview) = &mut inner.preview_server {
+                        let _ = preview.sync_output();
+                    }
                     inner.poll_droidcam();
                     let pending = inner.server.controller.backend_mut().pending_hotkeys();
                     for action in pending {
@@ -692,6 +700,11 @@ impl StudioState {
                         Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     };
                     job(&mut inner);
+                    if !inner.shutting_down {
+                        if let Some(preview) = &mut inner.preview_server {
+                            let _ = preview.sync_output();
+                        }
+                    }
                     if inner.shutting_down {
                         break;
                     }

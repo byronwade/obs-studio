@@ -28,6 +28,7 @@ fn module_for_source(id: &str) -> Option<&'static str> {
         "text_gdiplus" | "text_gdiplus_v2" | "text_gdiplus_v3" => Some("obs-text"),
         "text_ft2_source" | "text_ft2_source_v2" => Some("text-freetype2"),
         "ffmpeg_source" => Some("obs-ffmpeg"),
+        "droidcam_obs" => Some("droidcam-obs"),
         _ => None,
     }
 }
@@ -317,7 +318,8 @@ impl LibObsBackend {
             // host. Capture needs none of them; load on explicit feature demand.
             if matches!(
                 plugin.name.as_str(),
-                "obs-qsv11"
+                "droidcam-obs"
+                    | "obs-qsv11"
                     | "obs-text"
                     | "text-freetype2"
                     | "enc-amf"

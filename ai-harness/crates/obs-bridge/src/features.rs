@@ -349,7 +349,15 @@ pub fn redact(value: Value) -> Value {
     fn sensitive(key: &str) -> bool {
         matches!(
             key.to_ascii_lowercase().as_str(),
-            "stream_key" | "streamkey" | "password" | "bearer_token"
+            "stream_key"
+                | "streamkey"
+                | "password"
+                | "bearer_token"
+                | "access_token"
+                | "refresh_token"
+                | "id_token"
+                | "authorization"
+                | "client_secret"
         )
     }
     fn collect(value: &Value, secrets: &mut Vec<String>) {

@@ -11,7 +11,7 @@ import urllib.request
 from contextlib import contextmanager
 
 ROOT=Path(__file__).resolve().parents[1]
-OUT=ROOT/'target/phase7-media'/uuid.uuid4().hex
+OUT=ROOT/'target/phase8-media'/uuid.uuid4().hex
 
 
 
@@ -100,7 +100,7 @@ def verify(worker,executable):
         exports.append(dict(preset=preset,output=output['output'],bytes=Path(output['output']).stat().st_size,width=width,height=height,duration=info['format']['duration']))
     report['exports']=exports
     assert hashlib.sha256(source.read_bytes()).hexdigest()==original
-    (ROOT/'target/phase7-media.json').write_text(json.dumps(report,indent=2))
+    (ROOT/'target/phase8-media.json').write_text(json.dumps(report,indent=2))
     print(json.dumps(report,indent=2))
 
 

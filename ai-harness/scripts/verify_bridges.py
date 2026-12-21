@@ -57,6 +57,9 @@ def main():
         after = api('subscription')
         report['subscription_after'] = {k:after[k] for k in ['connected','auth_mode','needs_refresh']}
         report['logiccut'] = api('logiccut_inspect')
+        assert report['logiccut']['repo_health']=='ready' and report['logiccut']['module_ready']
+        report['account_probe']=api('subscription_probe')
+        assert report['account_probe']['plan'] and report['account_probe']['models']
         assert report.get('live_model',{}).get('passed'), 'No real subscription turn completed'
         assert after['connected'] and not after['needs_refresh'], 'Working OAuth session must display Ready'
         report['passed'] = True
@@ -73,7 +76,7 @@ def main():
             child.terminate()
             child.wait(timeout=10)
         report['gateway_exit_code'] = child.returncode
-        (ROOT/'target/phase7-bridges.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
+        (ROOT/'target/phase8-bridges.json').write_text(json.dumps(report,indent=2),encoding='utf-8')
         print(json.dumps(report,indent=2))
 
 

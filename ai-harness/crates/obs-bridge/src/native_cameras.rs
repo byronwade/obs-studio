@@ -149,6 +149,9 @@ impl LibObsBackend {
                 Ok(json!({"microphones":result?}))
             }
             "phase4_list_cameras" => {
+                if args["refresh"].as_bool().unwrap_or(false) {
+                    self.ensure_module("droidcam-obs")?;
+                }
                 let dshow_loaded = self.input_loaded("dshow_input")?;
                 let droidcam_loaded = self.input_loaded("droidcam_obs")?;
                 let mut cameras = vec![];

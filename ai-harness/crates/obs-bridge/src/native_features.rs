@@ -445,6 +445,70 @@ impl LibObsBackend {
     }
     pub(super) fn feature_operation(&mut self, op: &str, args: &Value) -> Result<Value> {
         match op {
+            "phase8_native_state" => {
+                let output = unsafe { (optional!(self.lib, obs_get_output_source))(0) };
+                if output.is_null() {
+                    return Err(Error::State("Program output unavailable".into()));
+                }
+                let mut active = output;
+                let kind = unsafe { CStr::from_ptr((self.lib.obs_source_get_id)(output)) }
+                    .to_string_lossy();
+                if kind.ends_with("_transition") {
+                    active =
+                        unsafe { (optional!(self.lib, obs_transition_get_active_source))(output) };
+                }
+                let program = if active.is_null() {
+                    None
+                } else {
+                    Some(
+                        unsafe {
+                            CStr::from_ptr((optional!(self.lib, obs_source_get_name))(active))
+                        }
+                        .to_string_lossy()
+                        .into_owned(),
+                    )
+                };
+                if active != output && !active.is_null() {
+                    unsafe { (self.lib.obs_source_release)(active) };
+                }
+                unsafe { (self.lib.obs_source_release)(output) };
+                let mut result =
+                    json!({"program":program,"read_from":"libobs getters","simulated":false});
+                if let Some(id) = args["source_id"].as_str() {
+                    let source = self.source(id)?;
+                    let volume = unsafe { (optional!(self.lib, obs_source_get_volume))(source) };
+                    result["audio"] = json!({"source_id":id,"volume":volume,"gain_db":if volume>0. {20.*volume.log10()}else{-96.},"muted":unsafe{(optional!(self.lib,obs_source_muted))(source)},"mixers":unsafe{(optional!(self.lib,obs_source_get_audio_mixers))(source)}});
+                    if let Some(name) = args["filter"].as_str() {
+                        let name = c(name)?;
+                        let filter = unsafe {
+                            (self.lib.obs_source_get_filter_by_name)(source, name.as_ptr())
+                        };
+                        if filter.is_null() {
+                            result["filter"] = Value::Null;
+                        } else {
+                            let data =
+                                unsafe { (optional!(self.lib, obs_source_get_settings))(filter) };
+                            let raw = unsafe { (optional!(self.lib, obs_data_get_json))(data) };
+                            let settings = if raw.is_null() {
+                                json!({})
+                            } else {
+                                serde_json::from_str(
+                                    unsafe { CStr::from_ptr(raw) }.to_str().unwrap_or("{}"),
+                                )
+                                .unwrap_or(json!({}))
+                            };
+                            result["filter"] = crate::redact(
+                                json!({"enabled":unsafe{(optional!(self.lib,obs_source_enabled))(filter)},"settings":settings}),
+                            );
+                            unsafe {
+                                (self.lib.obs_data_release)(data);
+                                (self.lib.obs_source_release)(filter);
+                            }
+                        }
+                    }
+                }
+                Ok(result)
+            }
             "phase6_start_destination" => {
                 let id = required_str(args, "id")?;
                 let name = format!("destination:{id}");
@@ -1018,6 +1082,11 @@ impl LibObsBackend {
                 (optional!(self.lib, obs_source_remove))(source);
                 (self.lib.obs_source_release)(source);
             }
+        }
+        // Release removed sources before resolving the incoming collection by
+        // name. A live preview reference can otherwise retain the old graph.
+        unsafe {
+            (self.lib.obs_wait_for_destroy_queue)();
         }
         let mut retained: Vec<*mut ffi::obs_source_t> = vec![];
         struct ImportRefs {

@@ -1,7 +1,7 @@
 """Real release/native capture, independent Preview, loopback RTMP and desktop handoff.
 
 The script leaves its own visible window ready for real desktop screenshots.
-Create target/phase7-native-close after capturing them to close it cleanly.
+Create target/phase8-native-close after capturing them to close it cleanly.
 No external stream destinations are started; test media stays under target/.
 """
 import hashlib
@@ -21,18 +21,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
-    out = ROOT / 'target/phase7-native'
+    out = ROOT / 'target/phase8-native'
     out.mkdir(exist_ok=True)
-    close = ROOT / 'target/phase7-native-close'
+    close = ROOT / 'target/phase8-native-close'
     close.unlink(missing_ok=True)
-    ready = ROOT / 'target/phase7-native-ready.json'
+    ready = ROOT / 'target/phase8-native-ready.json'
     ready.unlink(missing_ok=True)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
     executable = Path(os.environ.get('LOGICCUT_VERIFY_EXE', ROOT / 'target/release/logiccut-studio.exe'))
     env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f'--remote-debugging-port={port} --disable-background-networking --no-first-run',
-               WEBVIEW2_USER_DATA_FOLDER=str(out / 'webview-profiles' / uuid.uuid4().hex))
+               WEBVIEW2_USER_DATA_FOLDER=str(Path(r'C:/Users/bcw19/agent-tools/phase8-20261221') / 'webview-profiles' / uuid.uuid4().hex))
     env.pop('LOGICCUT_MOCK_OBS', None)
     report = dict(passed=False, checks=0, errors=[], executable=dict(path=str(executable), bytes=executable.stat().st_size,
                   sha256=hashlib.sha256(executable.read_bytes()).hexdigest()))
@@ -41,6 +41,9 @@ def main():
     targets = []
     browser = None
     saved_settings = None
+    saved_collection = None
+    settings_file=ROOT/'target/phase6-settings.json'
+    settings_snapshot=settings_file.read_bytes() if settings_file.exists() else None
     vault = ROOT/'target/phase6-destinations.json'
     vault_snapshot = vault.read_bytes() if vault.exists() else None
 
@@ -52,7 +55,7 @@ def main():
             names.append(label)
             report['checks'] += 1
 
-    with (out/'stdout.log').open('w') as stdout, (out/'stderr.log').open('w') as stderr:
+    with (Path(r'C:/Users/bcw19/agent-tools/phase8-20261221')/'native-stdout.log').open('w') as stdout, (Path(r'C:/Users/bcw19/agent-tools/phase8-20261221')/'native-stderr.log').open('w') as stderr:
         child = subprocess.Popen([str(executable), '--phase6-live'], cwd=ROOT, env=env, stdout=stdout, stderr=stderr,
                                  creationflags=subprocess.CREATE_NO_WINDOW)
         try:
@@ -109,7 +112,16 @@ def main():
                     report['embedded_ui'][asset]=hashlib.sha256(embedded.encode('utf-8')).hexdigest()
                 boot = api('bootstrap')
                 saved_settings = boot['settings']
+                saved_collection=tool('obs_export_scene_collection')
                 check(boot['studio']['obs_mode'] == 'native', 'Actual libobs backend')
+                account=api('subscription_probe')
+                report['subscription']=dict(plan=account['plan'],models=account['models'],verified_by=account['verified_by'])
+                page.evaluate('models=>window.phase8ExpectedModels=models',sorted(account['models']))
+                page.locator('#refreshSubscription').click()
+                wait('() => JSON.stringify([...document.querySelectorAll("#aiModel option")].map(o=>o.value).sort())===JSON.stringify(window.phase8ExpectedModels)')
+                wait('() => document.getElementById("subscriptionStatus").textContent.includes(studio.state.subscription.plan)')
+                check(account['plan'] in page.locator('#subscriptionStatus').inner_text(),'Native account badge shows verified ChatGPT plan')
+                check(set(page.locator('#aiModel option').evaluate_all('options=>options.map(o=>o.value)'))==set(account['models']),'Native model picker uses actual available catalog')
                 frame = api('preview')
                 check('c922' in frame['active_camera']['name'].lower(), 'Live C922 selected')
                 check(frame['has_non_black_frame'] and frame['fps'] >= 20, 'Sustained non-black camera frames')
@@ -149,11 +161,11 @@ def main():
                 wait('() => studio.state.micSoloId === null')
                 check(not next(m for m in api('bootstrap')['studio']['studio']['audio_sources'] if m['id']==mics[0]['id'])['audio']['muted'],'Native mic solo restores mute state')
                 page.evaluate('studio.showRoom("live")')
-                scene = tool('obs_create_scene', dict(name='Phase 7 independent preview'))
-                tool('obs_add_source', dict(scene_id=scene['id'], name='Phase 7 blue slate', kind='color', settings=dict(color=0xffb04b22, width=1920, height=1080)))
+                scene = tool('obs_create_scene', dict(name='Phase 8 independent preview'))
+                tool('obs_add_source', dict(scene_id=scene['id'], name='Phase 8 blue slate', kind='color', settings=dict(color=0xffb04b22, width=1920, height=1080)))
                 page.evaluate('studio.showRoom("live")')
                 tool('obs_set_studio_mode', dict(enabled=True))
-                tool('obs_set_preview_scene', dict(name='Phase 7 independent preview'))
+                tool('obs_set_preview_scene', dict(name='Phase 8 independent preview'))
                 wait('() => studio.state.preview?.scene_preview?.has_non_black_frame && document.getElementById("scenePreviewImg").naturalWidth > 0')
                 preview = api('preview')
                 check(preview['scene_preview']['independent_view'] and preview['scene'] != preview['scene_preview']['scene'], 'Independent Preview and Program scenes')
@@ -165,18 +177,18 @@ def main():
                 from PIL import Image
                 from io import BytesIO
                 before_pixel=Image.open(BytesIO(preview_jpeg)).convert('RGB').getpixel((480,270))
-                api('grade',dict(scene='Phase 7 independent preview',source='Phase 7 blue slate',exposure=0,contrast=0,temperature=0,tint=0,saturation=0,look='warm'))
+                api('grade',dict(scene='Phase 8 independent preview',source='Phase 8 blue slate',exposure=0,contrast=0,temperature=0,tint=0,saturation=0,look='warm'))
                 page.wait_for_timeout(500)
                 graded_jpeg=http.open(preview['scene_preview']['preview_url'].replace('preview.mjpg','frame.jpg'),timeout=5).read()
                 after_pixel=Image.open(BytesIO(graded_jpeg)).convert('RGB').getpixel((480,270))
                 report['native_grade_pixels']=dict(before=before_pixel,after=after_pixel,settings=api('preview')['scene_preview'])
                 check(after_pixel[2]<before_pixel[2]-2,'Actual LUT changes independent native video pixels')
                 report['native_grade_pixels']=dict(before=before_pixel,after=after_pixel)
-                api('grade',dict(scene='Phase 7 independent preview',source='Phase 7 blue slate',exposure=0,contrast=0,temperature=0,tint=0,saturation=0,look='neutral'))
+                api('grade',dict(scene='Phase 8 independent preview',source='Phase 8 blue slate',exposure=0,contrast=0,temperature=0,tint=0,saturation=0,look='neutral'))
                 page.locator('#fadeButton').click()
-                wait('() => studio.state.preview.scene === "Phase 7 independent preview"')
+                wait('() => studio.state.preview.scene === "Phase 8 independent preview"')
                 page.wait_for_timeout(600)
-                check(api('preview')['scene']=='Phase 7 independent preview','Native Fade takes Preview to Program')
+                check(api('preview')['scene']=='Phase 8 independent preview','Native Fade takes Preview to Program')
                 page.locator('#cutButton').click()
                 wait('() => studio.state.preview.scene === "Program"')
                 check(api('preview')['scene']=='Program','Native Cut returns the live camera scene')
@@ -225,11 +237,11 @@ def main():
                     with socket.socket() as sock:
                         sock.bind(('127.0.0.1', 0))
                         stream_port = sock.getsockname()[1]
-                    log = (out/f'rtmp-{index}.log').open('w')
+                    log = (Path(r'C:/Users/bcw19/agent-tools/phase8-20261221')/f'rtmp-{index}.log').open('w')
                     receiver = subprocess.Popen(['ffmpeg','-nostdin','-y','-loglevel','warning','-listen','1','-i',f'rtmp://127.0.0.1:{stream_port}/live/phase6','-c','copy',str(out/f'loopback-{index}.flv')], stdout=log, stderr=log, creationflags=subprocess.CREATE_NO_WINDOW)
                     receivers.append((receiver, log))
                     before = {d['id'] for d in api('destinations')['targets']}
-                    result = api('destination_save', dict(name=f'Phase 7 loopback {index}',server_url=f'rtmp://127.0.0.1:{stream_port}/live',stream_key='phase6',enabled=True))
+                    result = api('destination_save', dict(name=f'Phase 8 loopback {index}',server_url=f'rtmp://127.0.0.1:{stream_port}/live',stream_key='phase6',enabled=True))
                     targets.extend(d['id'] for d in result['targets'] if d['id'] not in before)
                 # Never start user destinations: disable them temporarily, restoring below.
                 existing = [d for d in boot['destinations']['targets'] if d.get('enabled')]
@@ -289,21 +301,45 @@ def main():
                     page.evaluate('studio.showRoom("inputs");studio.toggleAI(false)')
                     page.locator('.source-row').filter(has_text=camera['name']).locator('.source-name').click()
                     page.wait_for_timeout(1000)
+                    tool('obs_select_scene',dict(name='Program'))
+                    tool('obs_set_studio_mode',dict(enabled=True))
+                    tool('obs_set_preview_scene',dict(name='Program'))
+                    page.wait_for_timeout(900)
                     captures=[]
                     def screenshot(name):
+                        from ctypes import wintypes
+                        user32.SetWindowPos.argtypes=[ctypes.c_void_p,ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_uint]
+                        user32.WindowFromPoint.argtypes=[wintypes.POINT]
+                        user32.WindowFromPoint.restype=ctypes.c_void_p
+                        user32.GetAncestor.argtypes=[ctypes.c_void_p,ctypes.c_uint]
+                        user32.GetAncestor.restype=ctypes.c_void_p
+                        # Foreground activation can be denied by Windows while
+                        # another app has focus. Confirm actual desktop ownership
+                        # rather than accepting an unrelated nonblack screenshot.
+                        user32.SetWindowPos(hwnd,ctypes.c_void_p(-1),0,0,0,0,0x0003|0x0040)
+                        user32.SetForegroundWindow(hwnd)
+                        page.wait_for_timeout(450)
+                        rect=wintypes.RECT()
+                        check(bool(user32.GetWindowRect(hwnd,ctypes.byref(rect))),'Native window rectangle '+name)
+                        point=wintypes.POINT((rect.left+rect.right)//2,(rect.top+rect.bottom)//2)
+                        visible=user32.WindowFromPoint(point)
+                        check(user32.GetAncestor(visible,2)==hwnd.value,'Studio owns the visible capture region '+name)
                         path=Path(r'C:/Users/bcw19/agent-tools')/name
                         picture=ImageGrab.grab(all_screens=True)
                         picture.save(path,format='PNG')
+                        user32.SetWindowPos(hwnd,ctypes.c_void_p(-2),0,0,0,0,0x0003)
                         stats=ImageStat.Stat(picture.convert('RGB'))
                         check(path.stat().st_size>20000 and max(stats.stddev)>10,'True nonempty nonblack PNG '+name)
                         check(path.read_bytes().startswith(bytes([137,80,78,71,13,10,26,10])),'PNG signature '+name)
                         captures.append(dict(path=str(path),width=picture.width,height=picture.height,bytes=path.stat().st_size,sha256=hashlib.sha256(path.read_bytes()).hexdigest(),method='PIL ImageGrab full virtual desktop; no crop, resize or pixel edits'))
-                    screenshot('logiccut-phase7-main.png')
+                    screenshot('logiccut-phase8-main.png')
                     page.evaluate('studio.showRoom("live");studio.toggleAI(true)')
                     tool('obs_set_studio_mode',dict(enabled=True))
-                    tool('obs_set_preview_scene',dict(name='Phase 7 independent preview'))
+                    tool('obs_set_preview_scene',dict(name='Program'))
                     wait('() => studio.state.preview?.scene_preview?.has_non_black_frame && !document.getElementById("scenePreviewImg").hidden')
-                    page.evaluate('studio.sendChat("list scenes")')
+                    page.evaluate('studio.sendChat("Inspect the current studio scenes using the available scene listing tool once and briefly report them. This is a read-only request.")')
+                    check(page.evaluate('studio.state.aiProgress.some(e=>e.type==="model_delta") && studio.state.aiProgress.some(e=>e.type==="tool_progress")'),'Native ChatGPT turn receives provider and tool progress events')
+                    report['native_ai_progress']=page.evaluate('studio.state.aiProgress')
                     page.wait_for_timeout(1200)
                     first=api('preview')
                     began=time.monotonic()
@@ -314,8 +350,15 @@ def main():
                     report['dual_monitor_fps']=dual
                     report['dual_monitor_obs_stats']=tool('obs_get_stats')
                     check(all(fps>=20 for fps in dual.values()),'Independent Preview and Program both encode at least 20 fresh frames per second')
-                    screenshot('logiccut-phase7-live.png')
+                    screenshot('logiccut-phase8-live.png')
                     report['screenshots']=captures
+                # The phone runtime is lazy during C922 startup, and still loads
+                # on an explicit user connection request without contacting it.
+                report['droidcam_before_explicit_request']=api('preview').get('droidcam_loaded')
+                tool('obs_connect_droidcam',dict(wifi_ip='127.0.0.1',wifi_port=4747,mode='wifi',activate=False))
+                page.wait_for_timeout(2200)
+                check(tool('obs_list_cameras',dict(refresh=True))['droidcam_loaded'],'Deferred DroidCam runtime loads on explicit request')
+                report['droidcam_lazy_load_verified']=True
                 ready.write_text(json.dumps(dict(pid=child.pid, port=port, checks=report['checks'], screenshot_ready=True)))
                 report['screenshot_handoff'] = True
                 if os.environ.get('LOGICCUT_NATIVE_AUTOCLOSE') == '1':
@@ -325,6 +368,13 @@ def main():
                     if child.poll() is not None or time.monotonic() > deadline:
                         raise AssertionError('Screenshot handoff ended before clean-close signal')
                     page.wait_for_timeout(500)
+                tool('obs_select_scene',dict(name='Program'))
+                tool('obs_set_studio_mode',dict(enabled=False))
+                tool('obs_import_scene_collection',dict(json_or_path=saved_collection))
+                tool('obs_select_camera',camera)
+                wait('() => studio.state.preview?.has_non_black_frame')
+                check(sorted(s['name'] for s in api('bootstrap')['studio']['scenes'])==sorted(s['name'] for s in boot['studio']['scenes']),'Native collection restoration removes all test scenes')
+                check(api('preview')['has_non_black_frame'],'Native collection restoration retains usable camera controls')
                 if saved_settings:
                     api('settings', saved_settings)
                 page.evaluate('setTimeout(()=>document.getElementById("windowClose").click(),100);true')
@@ -342,6 +392,17 @@ def main():
         finally:
             if child.poll() is None:
                 try:
+                    api('destination_stop')
+                    if api('bootstrap')['studio']['recording'] and api('bootstrap')['studio']['recording']['active']:
+                        tool('obs_stop_recording')
+                    tool('obs_set_studio_mode',dict(enabled=False))
+                    if saved_collection:
+                        tool('obs_import_scene_collection',dict(json_or_path=saved_collection))
+                    if saved_settings:
+                        api('settings',saved_settings)
+                except Exception as cleanup_error:
+                    report['restoration_error']=str(cleanup_error)
+                try:
                     page.evaluate('setTimeout(()=>window.__TAURI_INTERNALS__.invoke("studio_window_close"),100);true')
                     child.wait(timeout=20)
                 except Exception:
@@ -356,6 +417,8 @@ def main():
                 vault.write_bytes(vault_snapshot)
             else:
                 vault.unlink(missing_ok=True)
+            if settings_snapshot is None:settings_file.unlink(missing_ok=True)
+            else:settings_file.write_bytes(settings_snapshot)
             report['exit_code'] = child.returncode
             (out/'verification.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
             print(json.dumps(report, indent=2))
