@@ -1,8 +1,8 @@
 # LogicCut Studio Phase 7
 
-Accepted on Byron-Home, 2026-12-21T17:37:10.643541+00:00. Branch `feat/ai-harness-33.0.3`; Phase 6 baseline commit `8a00398`.
+Accepted on Byron-Home, 2026-12-21T17:38:22.430504+00:00. Branch `feat/ai-harness-33.0.3`; Phase 6 baseline commit `8a00398`.
 
-Implementation commit: `recorded in the following report revision`.
+Implementation commit: `ccb3a951cf3980661e4e20a24abd45bd38604446`.
 
 ## Result
 
@@ -69,7 +69,7 @@ Counts use declaration-name multiset differences across Rust/JS/HTML and parsed 
 | OAuth / live AI | Connected/Ready; actual `gpt-6.1-sol` subscription turn completed `obs_list_scenes`; 18906.00 ms; no raw credentials returned |
 | Media gateway | Real queued silence-trim, active-speaker assembly, CrispVoice/loudness and three export presets passed against this executable |
 | Loudness | -16.13 LUFS, -2.00 dBTP, 2.30 LU LRA on the completed master |
-| Shutdown / storage | **0 stray logiccut-studio.exe processes**; C: free 523,226,128,384 bytes / 487.29 GiB |
+| Shutdown / storage | **0 stray logiccut-studio.exe processes**; C: free 522,663,559,168 bytes / 486.77 GiB |
 
 The account reader uses access/refresh availability rather than ID-token expiry as an authorization signal. Tests cover expired identity claims, refreshable expired access, unavailable/empty/malformed/signed-out credentials and safe fields. Codex continues to own refresh and model entitlement checks.
 
